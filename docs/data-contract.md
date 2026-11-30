@@ -553,11 +553,13 @@ read further pages with `range(...)`, the same way it pages segments.
 - Numeric thresholds (g, speed-adjusted to 25 mph as above), with colors blended in between.
   Set Nov 2026 from Scott's anchors at ~20 mph (green below 0.08, yellow from 0.10, reds from
   0.17, darkest at 0.24: the red brick road at 47.6564–47.6744, −122.0789), scaled to 25 mph.
-  Both maps use these values:
+  Greens widened Nov 28 after more drives: shades of green from deep to light, with yellow
+  beginning at 0.07. Both maps use these values:
 
   | Color | Roughness at 25 mph |
   |---|---|
-  | green | ≤ 0.09 |
+  | deep green | ≤ 0.03 |
+  | yellow-green (yellow begins) | 0.07 |
   | yellow | 0.11 |
   | light red | 0.19 |
   | dark red | ≥ 0.27 |
@@ -650,3 +652,4 @@ Earlier v0.3 changes:
 - Map color thresholds retuned to speed-adjusted values: green 0.09, yellow 0.11, light red 0.19, dark red 0.27 g (was 0.05 / 0.12 / 0.25 / 0.50, unadjusted) (§8).
 - `road_quality_snapped` applies the speed adjustment per segment, for ROAD and CELL rows, and existing drives were recomputed (Ben) (§7, §8).
 - Box edges for the map functions: every row comes back from exactly one tile (south/west edges in, north/east out; ROAD rows by the middle of their line, CELL rows by their cell's centre, events by their merged position), so pins and cells on tile edges are no longer split (Ben) (§7).
+- Map colors: shades of green from deep green (0.03) to yellow-green (0.07, where yellow begins), then yellow 0.11, light red 0.19, dark red 0.27 g (was flat green up to 0.09) (§8).

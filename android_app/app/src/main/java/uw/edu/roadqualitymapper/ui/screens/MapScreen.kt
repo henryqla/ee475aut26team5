@@ -489,8 +489,8 @@ private fun MapLegend(colorMode: ColorMode, modifier: Modifier = Modifier) {
     val dark = LocalDarkTheme.current
     val steps = remember(colorMode, dark) {
         (0 until LEGEND_STEPS).map { i ->
-            val roughness = RoughnessScale.SMOOTH +
-                (RoughnessScale.VERY_ROUGH - RoughnessScale.SMOOTH) * i / (LEGEND_STEPS - 1)
+            val roughness = RoughnessScale.SMOOTHEST +
+                (RoughnessScale.VERY_ROUGH - RoughnessScale.SMOOTHEST) * i / (LEGEND_STEPS - 1)
             roughnessColor(roughness, colorMode, dark)
         }
     }

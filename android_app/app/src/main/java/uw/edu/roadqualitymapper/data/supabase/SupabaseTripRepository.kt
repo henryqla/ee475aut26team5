@@ -47,7 +47,12 @@ object SupabaseConnection {
             // The default is 10 s. Map loads of a big area can take longer while the server is busy
             // (e.g. matching new trips to roads); waiting is better than failing.
             requestTimeout = 30.seconds
-            install(Auth)       // keeps the anonymous session on the phone between launches
+            // Keeps the anonymous session on the phone between launches. Its access token lasts an
+            // hour and is renewed automatically, but by default only while the app is on screen:
+            // with the app in the background (another app open, screen off) the token ran out and
+            // every upload failed until the app was opened again. Uploads run in the background
+            // (the recording service, UploadWork), so keep renewing it there too.
+            install(Auth) { enableLifecycleCallbacks = false }
             install(Postgrest)  // reading and writing tables
         }
     }
