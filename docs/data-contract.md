@@ -477,9 +477,12 @@ read further pages with `range(...)`, the same way it pages segments.
     two-point line. A trip shows as CELL rows right after upload and switches to ROAD rows
     within seconds of the app setting `end_time` (or 30 min after its last segment if
     `end_time` never arrives).
-  - `roughness` is the **age-weighted** median over drives of `rms_z` × `scale_factor`: a drive
-    14 days old counts half as much as one from today, 28 days a quarter, so repairs and new
-    damage show up.
+  - `roughness` is the **age-weighted** median over drives of the speed-adjusted `rms_z` (§8)
+    × `scale_factor`: a drive 14 days old counts half as much as one from today, 28 days a
+    quarter, so repairs and new damage show up. The speed adjustment is applied to each segment
+    before the median and before `scale_factor`, for ROAD and CELL rows alike; `rms_z` stays raw
+    in the table. Existing drives were recomputed when it was added (Nov 2026). The app colors
+    `roughness` as received, without adjusting it again.
   - Events are not affected: `events_in_area` stays as it is.
 
   Result, one row per piece, in a fixed order (by `piece_id`) for paging:
@@ -492,7 +495,7 @@ read further pages with `range(...)`, the same way it pages segments.
   | `lat`, `lon` | `double precision` | Middle of the piece |
   | `heading_deg` | `real` | Direction of travel, start to end of the piece |
   | `length_m` | `real` | Length of the line |
-  | `roughness` | `real` | g; age-weighted median over drives |
+  | `roughness` | `real` | g, speed-adjusted to 25 mph (§8); age-weighted median over drives |
   | `drives` | `integer` | Drives that contributed |
   | `weight` | `real` | Sum of the drives' age weights (1.0 = one drive from today); a confidence value |
   | `last_t` | `bigint` | Epoch ms of the newest drive |
@@ -502,14 +505,25 @@ read further pages with `range(...)`, the same way it pages segments.
   ROAD paths lie on the road's centre line, so two-way roads need the side offset of §8
   (about half a lane) to keep the directions apart; CELL rows keep today's offset of 0.
   The map must show "© OpenStreetMap contributors" (ODbL licence).
+- **Box edges** (`road_quality_snapped` and `events_in_area`): the app loads the map in tiles
+  (a web-map tile grid, so neighbouring tiles share their edges exactly), and every row comes
+  back from exactly one tile:
+  - A box includes its south and west edges, but not its north and east ones.
+  - ROAD rows belong to the box holding the middle of their line.
+  - CELL rows belong to the box holding the centre of their grid cell, and are computed from the
+    whole cell, so a cell cut by a tile edge still gets its full value.
+  - Events belong to the box holding their merged position, and are merged over all hits, so a
+    pothole on a tile edge is one pin with all its hits.
+
+  A line can reach a little past its box. The app also loads a ring of tiles around the screen,
+  so lines whose middle is just off screen still show.
 - Directions are compared around the circle: 350° and 10° count as the same direction.
 - Rows with no heading (car barely moving) are left out of `road_quality_in_area`; events with no
   heading are merged by distance and class only. Rows with no location are stored but not shown.
 - 10 m is a starting value: GPS is typically off by 3–5 m per fix. Measure the real spread by
   driving over the same speed bump ~10 times, and adjust.
-- **Timing:** the first version is written (raw `rms_z` × `scale_factor`, no speed
-  normalization). Speed adjustment: formula in §8, to be added per segment before the median.
-  Result columns only change through this file.
+- **Timing:** written, with the speed adjustment of §8 (Nov 2026). Result columns only change
+  through this file.
 
 ---
 
@@ -533,17 +547,19 @@ read further pages with `range(...)`, the same way it pages segments.
     R² 0.84). Doubling speed reads about 1.47× rougher. Close to the textbook random-road
     model's √speed. Only tested on a smooth road; assumed to hold on rough roads.
   - Segments with no `speed_mps` (no GPS fix): noise floor removed, no speed scaling.
-  - The app applies this to its own trip lines and the Drive screen. **The map SQL functions
-    should apply it per segment, before the median over drives** (and before `scale_factor`).
-    `rms_z` stays raw in the database.
+  - The app applies this to its own trip lines and the Drive screen. **`road_quality_snapped`
+    applies it per segment, before the median over drives** (and before `scale_factor`), so the
+    app colors its `roughness` as received. `rms_z` stays raw in the database.
 - Numeric thresholds (g, speed-adjusted to 25 mph as above), with colors blended in between.
   Set Nov 2026 from Scott's anchors at ~20 mph (green below 0.08, yellow from 0.10, reds from
   0.17, darkest at 0.24: the red brick road at 47.6564–47.6744, −122.0789), scaled to 25 mph.
-  Both maps use these values:
+  Greens widened Nov 28 after more drives: shades of green from deep to light, with yellow
+  beginning at 0.07. Both maps use these values:
 
   | Color | Roughness at 25 mph |
   |---|---|
-  | green | ≤ 0.09 |
+  | deep green | ≤ 0.03 |
+  | yellow-green (yellow begins) | 0.07 |
   | yellow | 0.11 |
   | light red | 0.19 |
   | dark red | ≥ 0.27 |
@@ -593,7 +609,7 @@ read further pages with `range(...)`, the same way it pages segments.
 **Team**
 - [ ] Confirm IMU rate 416 Hz (the IMU has no 400 Hz rate, §4.1) and 1 s segment windows
 - [ ] Vehicle list and IDs (truck, Camry, Escape)
-- [ ] Where speed normalization happens (proposal: in the SQL functions, per segment, formula in §8)
+- [x] Where speed normalization happens: in `road_quality_snapped`, per segment, formula in §8 (Nov 2026)
 - [ ] Web map owner and timing (after the app → Supabase → map pipeline works)
 - [ ] Per-direction (not per-lane) grading is acceptable for the project
 
@@ -634,3 +650,6 @@ Earlier v0.3 changes:
 - Label taps match device events from 5 s before to 2 s after the tap (was: only before); a tap with no device event gets `peak_z` from the segments around it instead of 0 (§7).
 - Speed adjustment: roughness scaled to 25 mph, `road × (25 mph ÷ speed)^0.56` after removing a 0.015 g noise floor, from the Nov 22 speed test; the app applies it to trip lines and the Drive screen, the SQL functions should too (§7, §8).
 - Map color thresholds retuned to speed-adjusted values: green 0.09, yellow 0.11, light red 0.19, dark red 0.27 g (was 0.05 / 0.12 / 0.25 / 0.50, unadjusted) (§8).
+- `road_quality_snapped` applies the speed adjustment per segment, for ROAD and CELL rows, and existing drives were recomputed (Ben) (§7, §8).
+- Box edges for the map functions: every row comes back from exactly one tile (south/west edges in, north/east out; ROAD rows by the middle of their line, CELL rows by their cell's centre, events by their merged position), so pins and cells on tile edges are no longer split (Ben) (§7).
+- Map colors: shades of green from deep green (0.03) to yellow-green (0.07, where yellow begins), then yellow 0.11, light red 0.19, dark red 0.27 g (was flat green up to 0.09) (§8).

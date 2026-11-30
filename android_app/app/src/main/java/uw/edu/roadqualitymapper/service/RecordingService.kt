@@ -46,6 +46,7 @@ import uw.edu.roadqualitymapper.data.EventClass
 import uw.edu.roadqualitymapper.data.GpsFix
 import uw.edu.roadqualitymapper.data.Trip
 import uw.edu.roadqualitymapper.data.TripUploader
+import uw.edu.roadqualitymapper.data.UploadWork
 import uw.edu.roadqualitymapper.data.shortMessage
 import uw.edu.roadqualitymapper.data.speedAdjustedRoughness
 import uw.edu.roadqualitymapper.data.local.DeviceMessageEntity
@@ -66,7 +67,7 @@ private const val MIN_SPEED_FOR_HEADING_MPS = 1.5
 /** Upload what's been saved this often during a trip. */
 private const val UPLOAD_INTERVAL_MS = 60_000L
 
-/** After Stop, give the last upload this long before giving up (it's retried at the next app start). */
+/** After Stop, give the last upload this long before handing it to UploadWork. */
 private const val FINAL_UPLOAD_TIMEOUT_MS = 30_000L
 
 /** How long a message waits for the GPS fix after its time before it's saved anyway. */
@@ -275,7 +276,9 @@ class RecordingService : Service() {
         finishJob = scope.launch {
             labels.forEach { applyLabel(it.trip, it.label, it.tapTime) }
             dao.setEndTime(currentTrip.id, endTime)
-            withTimeoutOrNull(FINAL_UPLOAD_TIMEOUT_MS) { TripUploader.uploadPending(applicationContext) }
+            val uploaded = withTimeoutOrNull(FINAL_UPLOAD_TIMEOUT_MS) { TripUploader.uploadPending(applicationContext) }
+            // Didn't get through: UploadWork sends it when there's signal, even if the app is closed.
+            if (uploaded != true) UploadWork.schedule(applicationContext)
             finishJob = null
             // A new trip may have started while uploading; only stop if not.
             if (trip == null) {
@@ -487,7 +490,8 @@ class RecordingService : Service() {
         while (scope.isActive) {
             RecordingState.update { it.copy(nextUploadAt = System.currentTimeMillis() + UPLOAD_INTERVAL_MS) }
             delay(UPLOAD_INTERVAL_MS)
-            TripUploader.uploadPending(applicationContext)
+            // No signal: also hand it to UploadWork, which goes the moment there's signal again.
+            if (!TripUploader.uploadPending(applicationContext)) UploadWork.schedule(applicationContext)
         }
     }
 
