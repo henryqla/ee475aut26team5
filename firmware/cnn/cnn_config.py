@@ -1,9 +1,12 @@
 """
 File:        cnn_config.py
 Authors:     Henry (owner); first draft written with Claude
-Date:        2026-11-24
-Version:     0.6.0
-Change:      0.6.0 (training-live-inference-handoff.md, request G): the Live
+Date:        2026-12-01
+Version:     0.7.0
+Change:      0.7.0 (confusion-matrix-handoff.md; owner, 2026-12-01): TEST_FRAC,
+             the share of each class's clips train.py sets aside as a
+             same-session test when no session is held out.
+             0.6.0 (training-live-inference-handoff.md, request G): the Live
              Inference tab's settings (no-data time, smoothing G1, recent
              detections G2, the cutoff shown before the board's arrives, its
              refresh) and the simulated device's live inference (model name,
@@ -269,14 +272,23 @@ MODEL_DROPOUT = 0.2
 # DRAFT (E1, E2). Training: Adam, batch, epochs, early stopping on the
 # validation loss with the best weights restored, and the validation share
 # (whole clips, per class, from the training sessions). TRAIN_SEED seeds the
-# validation split, the weights and the shuffling, so two runs on the same
-# clips give the same model and report.
+# same-session test split, the validation split, the weights and the
+# shuffling, so two runs on the same clips give the same model and report.
 TRAIN_LEARNING_RATE = 0.001
 TRAIN_BATCH = 32
 TRAIN_MAX_EPOCHS = 100
 TRAIN_PATIENCE = 10
 TRAIN_SEED = 475
 VAL_FRAC = 0.15
+
+# DRAFT (confusion-matrix-handoff.md, owner 2026-12-01). With one session
+# (none held out), train.py sets aside this share of each class's clips as a
+# same-session test, before the validation split: whole clips only (a clip's
+# windows are near copies), at least 1 per class, always leaving 1 to train
+# on. Nothing is set aside if any class has fewer than 2 clips. Its scores are
+# a same-session estimate: the clips share the drive's road, day and mount, so
+# a new drive scores lower. train.py --test-fraction overrides it (0 = off).
+TEST_FRAC = 0.2
 
 # The board's live-inference rule (request F), copied here for train.py's
 # streaming test. These must equal firmware-bench's values.
