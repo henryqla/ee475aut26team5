@@ -419,31 +419,35 @@ the app can't delete anything.
 
 **Map functions** (Ben writes them). Map logic lives in SQL functions, so the app and the web map
 always show the same thing. The app calls them through the API (supabase-kt `rpc(...)`).
-Both take the same parameters: `south`, `west`, `north`, `east` (the map's visible box, degrees),
-`include_fake` (default `false`: only `REAL` data), and `vehicle_id` (default `null`: all
-vehicles; e.g. `"camry"` for one vehicle only). `road_quality_in_area` also takes `cell_m` (see
-below). Result columns are confirmed with Scott (Oct 2026).
+Both take the same parameters (all but the box are optional):
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `south`, `west`, `north`, `east` | `double precision` | — | The map's visible box, degrees |
+| `include_fake` | `boolean` | `false` | `false`: only `REAL` data |
+| `vehicle_id` | `text` | `null` | `null`: all vehicles; e.g. `"camry"` for one vehicle only |
+| `since_ms` | `bigint` | `null` | Only drives whose trip `start_time` ≥ this (epoch ms); `null`: no lower limit |
+| `until_ms` | `bigint` | `null` | Only drives whose trip `start_time` < this (epoch ms); `null`: no upper limit |
+
+`road_quality_snapped` also takes `piece_m` (see below). The time filter keeps or drops **whole
+trips** by their `start_time`, so a drive crossing the cutoff is never cut in half; e.g. to show
+only test drives from 19 Nov 2026 on (Seattle time), send `since_ms = 1795075200000`. The app
+works out the epoch ms from the date the user picks, in the phone's time zone.
+Result columns are confirmed with Scott (Oct 2026).
 Like table reads, a call returns at most 1000 rows; results come in a fixed order, so the app can
 read further pages with `range(...)`, the same way it pages segments.
-- `road_quality_in_area(...)`: segments combined per small area **and per direction of travel**,
-  with vehicle/speed normalization applied. Each drive counts once per area, then the median over
-  drives, so one odd drive doesn't skew a road. Areas are grid cells fixed to the globe (panning
-  the map doesn't regroup them), `cell_m` metres on a side (default `15`, kept between 5 and
-  1000, so the app can ask for bigger cells when zoomed out), and directions are 8 sectors of 45°.
-  Each segment counts along the **stretch of road it covered**, not only at its midpoint: from
-  halfway to the drive's previous segment to halfway to its next one (speed × duration / 2 along
-  the heading at the ends of a drive and across GPS gaps). So every area a drive crossed gets a
-  row, even at highway speed, where segments are farther apart than a cell.
-  Result, one row per area and direction:
 
-  | Column | Type | Meaning |
-  |---|---|---|
-  | `lat`, `lon` | `double precision` | Middle of the road driven inside the area (average over drives) |
-  | `heading_deg` | `real` | Average direction of travel |
-  | `roughness` | `real` | g; median over drives of the normalized `rms_z` |
-  | `drives` | `integer` | Drives that contributed |
-  | `length_m` | `real` | Length of road driven inside the area (longest over drives, at most the cell's diagonal). Drawn as a line this long centred on `lat`, `lon` along `heading_deg`, the rows of a road meet end to end |
-
+**Tiles.** The box is half-open: `south` ≤ lat < `north`, `west` ≤ lon < `east`. Each row belongs
+to the one box that holds its point: a ROAD row its middle (`lat`, `lon`), a CELL row the centre
+of its grid cell, a merged event its merged position. So when the app loads the map as tiles
+that share edges, every row comes back from exactly one tile, even when its line or its merged
+hits cross the edge, and the whole row comes back (lines are not cut at the edge; events near
+the edge are merged with hits just over it, up to ~200 m away). For this to work, neighbouring
+tiles must send the **exact same number** for their shared edge. The app's web-map tiles
+(`RoadQualityTiles.kt`) already do: each edge comes from the same integer tile index through the
+same formula on both sides. A line whose middle is in a tile that isn't loaded isn't drawn, even
+if part of it is on screen; the app's ring of tiles around the screen covers that. ROAD lines are
+at most `piece_m` long (CELL lines about the cell size).
 - `events_in_area(...)`: events merged into one when they are within **10 m** of each other, have
   the same class, and headings within ~45° (so potholes on opposite sides of a road stay
   separate). The class is `user_label` if set (except `UNKNOWN`, see General rules), otherwise
@@ -462,19 +466,22 @@ read further pages with `range(...)`, the same way it pages segments.
   The map shows "hit by `hits` of `passes` drives". This is a different shape from `RoadEvent`,
   so the app will need a small model for it.
 
-- `road_quality_snapped(...)` — **proposed by Ben (Nov 2026), OK from Scott (Nov 2026); the app's
-  Road quality view uses it** (`piece_m` 15 / 60 / 240 by zoom; line width and side offset from
-  `lanes_dir`, as in §8). Replaces `road_quality_in_area` in the Road quality view;
-  `road_quality_in_area` stays unchanged until Ben retires it. Drives are snapped to OpenStreetMap roads on the server (Valhalla
+- `road_quality_snapped(...)`: road quality for the Road quality view (`piece_m` 15 / 60 / 240 /
+  960 / 3000 by zoom; line width and side offset from `lanes_dir`, as in §8). It replaced the old grid-cell
+  function `road_quality_in_area`, removed Nov 2026. Drives are snapped to
+  OpenStreetMap roads on the server (Valhalla
   map matching, run on the laptop once a trip has its `end_time`), so lines lie on the road and
   follow its curves, and every drive over the same piece of road and direction is combined.
-  Takes the same parameters as the other two, plus `piece_m` (default `15`; rounded to a multiple
-  of 15, at most 3000) instead of `cell_m`, so the app can ask for longer pieces when zoomed out.
+  Takes the parameters above plus `piece_m` (default `15`; rounded to a multiple of 15, at most
+  3000), so the app can ask for longer pieces when zoomed out.
   - **ROAD** rows: one per piece of road and **direction of travel** (not per lane). Pieces are
     15 m (or `piece_m`) stretches of an OSM road. Each drive counts once per piece.
   - **CELL** rows: everything not on a matched road (parking lots, roads missing from OSM,
-    trips not matched yet), with the cell method of `road_quality_in_area`, as a straight
-    two-point line. A trip shows as CELL rows right after upload and switches to ROAD rows
+    trips not matched yet), as a straight two-point line. Grouped by grid cells fixed to the
+    globe (`piece_m` on a side, kept between 15 and 1000) and 8 direction sectors of 45°; each
+    segment counts along the stretch of road it covered (halfway to the drive's previous and
+    next segments), so a fast drive leaves no gaps. A trip shows as CELL rows right after
+    upload and switches to ROAD rows
     within seconds of the app setting `end_time` (or 30 min after its last segment if
     `end_time` never arrives).
   - `roughness` is the **age-weighted** median over drives of the speed-adjusted `rms_z` (§8)
@@ -483,7 +490,7 @@ read further pages with `range(...)`, the same way it pages segments.
     before the median and before `scale_factor`, for ROAD and CELL rows alike; `rms_z` stays raw
     in the table. Existing drives were recomputed when it was added (Nov 2026). The app colors
     `roughness` as received, without adjusting it again.
-  - Events are not affected: `events_in_area` stays as it is.
+  - Events are not snapped to roads: `events_in_area` merges them by distance, as before.
 
   Result, one row per piece, in a fixed order (by `piece_id`) for paging:
 
@@ -500,10 +507,15 @@ read further pages with `range(...)`, the same way it pages segments.
   | `weight` | `real` | Sum of the drives' age weights (1.0 = one drive from today); a confidence value |
   | `last_t` | `bigint` | Epoch ms of the newest drive |
   | `oneway` | `boolean` | `ROAD` only: one-way road (e.g. each side of a divided highway). Draw without the side offset, since the road line is already that direction's own road. `null` for `CELL` |
+  | `lanes_dir` | `integer` | `ROAD` only: lanes in this row's direction of travel, 1–8, for sizing the line. From OSM `lanes`, `lanes:forward`, `lanes:backward` (a centre turn lane, `lanes:both_ways`, counts for neither side); where untagged, a default by road type (motorway, trunk, primary 2; others 1). `null` for `CELL` |
   | `road_name` | `text` | `ROAD` only: OSM road name, may be `null` |
 
-  ROAD paths lie on the road's centre line, so two-way roads need the side offset of §8
-  (about half a lane) to keep the directions apart; CELL rows keep today's offset of 0.
+  ROAD paths lie on the road's centre line (for a one-way road, the centre of that carriageway).
+  Suggested drawing, so the two directions of a two-way road never overlap however wide it is:
+  width ≈ `lanes_dir` × 3.3 m × 0.9; two-way (`oneway = false`): offset to the right of travel
+  by width ÷ 2 + a small gap; one-way: no offset. CELL rows keep today's width and no offset.
+  `lanes_dir` only sets the drawn width: the value is still one per direction, shared by all
+  its lanes, because GPS can't tell which lane a drive was in.
   The map must show "© OpenStreetMap contributors" (ODbL licence).
 - **Box edges** (`road_quality_snapped` and `events_in_area`): the app loads the map in tiles
   (a web-map tile grid, so neighbouring tiles share their edges exactly), and every row comes
@@ -518,12 +530,13 @@ read further pages with `range(...)`, the same way it pages segments.
   A line can reach a little past its box. The app also loads a ring of tiles around the screen,
   so lines whose middle is just off screen still show.
 - Directions are compared around the circle: 350° and 10° count as the same direction.
-- Rows with no heading (car barely moving) are left out of `road_quality_in_area`; events with no
+- Segments with no heading (car barely moving) are left out of CELL rows; events with no
   heading are merged by distance and class only. Rows with no location are stored but not shown.
 - 10 m is a starting value: GPS is typically off by 3–5 m per fix. Measure the real spread by
   driving over the same speed bump ~10 times, and adjust.
-- **Timing:** written, with the speed adjustment of §8 (Nov 2026). Result columns only change
-  through this file.
+- **Timing / speed adjustment:** written (Nov 2026). Both ROAD and CELL rows use the §8 formula
+  per segment, before the per-drive average, the median over drives and `scale_factor`.
+  Result columns only change through this file.
 
 ---
 
@@ -646,6 +659,7 @@ Earlier v0.3 changes:
 - `fw` starting with `fake` marks a test device; its trips are `FAKE_DEVICE` (§4.3).
 - `road_quality_in_area`: each segment counts along the stretch of road it drove, so pieces meet even at highway speed; `length_m` is now the road driven inside the piece (no longer always 15); new optional `cell_m` piece size (default 15, between 5 and 1000) (§7).
 - `road_quality_snapped` with `lanes_dir`: OK from Scott; the app's Road quality view switched to it from `road_quality_in_area` (`piece_m` 15 / 60 / 240 m by zoom, "© OpenStreetMap contributors" under the map legend) (§7). Line width and side offset now come from `lanes_dir` instead of a fixed 5 m (§8).
+- Map functions: `road_quality_snapped` and `events_in_area` take optional `since_ms` / `until_ms` (epoch ms) to show only drives whose trip started in that range, e.g. recent test drives; old `road_quality_in_area` removed now that the app uses `road_quality_snapped` (§7).
 - First numeric map color thresholds: green 0.05, yellow 0.12, light red 0.25, dark red 0.50 g, from the first clean drive; to be retuned after speed normalization (§8).
 - Label taps match device events from 5 s before to 2 s after the tap (was: only before); a tap with no device event gets `peak_z` from the segments around it instead of 0 (§7).
 - Speed adjustment: roughness scaled to 25 mph, `road × (25 mph ÷ speed)^0.56` after removing a 0.015 g noise floor, from the Nov 22 speed test; the app applies it to trip lines and the Drive screen, the SQL functions should too (§7, §8).
