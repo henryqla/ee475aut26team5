@@ -136,7 +136,6 @@ fun DriveScreen(modifier: Modifier = Modifier) {
 
         TripStats(status)
         UploadCard(status, now)
-        LabelButtons(status)
 
         if (BuildConfig.DEBUG) GpsDetailsCard(status)
     }
@@ -286,66 +285,6 @@ private fun UploadCard(status: RecordingStatus, now: Long) {
             ) {
                 Text("Upload now")
             }
-        }
-    }
-}
-
-// ---------------------------------------------------------------- label buttons
-
-/** Ground-truth labels for tuning the detector and training the classifier. */
-@Composable
-private fun LabelButtons(status: RecordingStatus) {
-    val context = LocalContext.current
-    val colorMode by AppSettings.colorMode.collectAsState()
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LabelButton("Pothole", R.drawable.ic_alert_triangle, EventClass.POTHOLE, colorMode, status.recording, Modifier.weight(1f)) {
-            RecordingService.label(context, EventClass.POTHOLE)
-        }
-        LabelButton("Speed bump", R.drawable.ic_wave_sine, EventClass.SPEED_BUMP, colorMode, status.recording, Modifier.weight(1f)) {
-            RecordingService.label(context, EventClass.SPEED_BUMP)
-        }
-    }
-    status.lastLabel?.let {
-        Text(
-            it,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-/** A big tinted button in the same color as that kind of marker on the map. */
-@Composable
-private fun LabelButton(
-    text: String,
-    @DrawableRes icon: Int,
-    eventClass: EventClass,
-    colorMode: ColorMode,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val hue = eventMarkerHue(eventClass, colorMode)
-    val dark = LocalDarkTheme.current
-    val container = if (dark) Color.hsv(hue, 0.45f, 0.30f) else Color.hsv(hue, 0.15f, 0.98f)
-    val content = if (dark) Color.hsv(hue, 0.30f, 0.95f) else Color.hsv(hue, 0.70f, 0.50f)
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = if (enabled) container else MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = if (enabled) content else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-    ) {
-        Column(
-            Modifier.padding(vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AppIcon(icon, contentDescription = null)
-            Text(text, style = MaterialTheme.typography.labelLarge)
         }
     }
 }

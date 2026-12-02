@@ -30,6 +30,8 @@ data class UploadStatus(
     val uploading: Boolean = false,
     val lastResult: String? = null,   // e.g. "Uploaded 120" or the error
     val failed: Boolean = false,      // the last try didn't get everything up
+    val uploaded: Int = 0,            // segments and events the last try sent
+    val finishedAt: Long = 0L,        // epoch ms the last try ended
 )
 
 /**
@@ -70,7 +72,7 @@ object TripUploader {
                     )
                     rows > 0 -> UploadStatus(lastResult = "Uploaded $rows")
                     else -> UploadStatus(lastResult = "All uploaded")
-                }
+                }.copy(uploaded = rows, finishedAt = System.currentTimeMillis())
                 true
             } catch (e: CancellationException) {
                 _status.value = _status.value.copy(uploading = false)
