@@ -9,6 +9,8 @@ What starts by itself after a reboot:   Docker, Tailscale, Funnel, Valhalla (a D
 What does NOT:                          Supabase (you run `supabase start`)
 
 Road matching setup and details: ROAD_MATCHING_SETUP.txt.
+Funnel is path-restricted so the public internet can't reach /pg/ (the Supabase CLI's
+postgres-meta route, which runs SQL as the database owner). Setup + why: Backend/FUNNEL_LOCKDOWN.txt.
 
 
 ------------------------------------------------------------------
@@ -24,12 +26,20 @@ START-UP (after turning the laptop on or rebooting)
 
    If it says "Cannot connect to the Docker daemon": sudo systemctl start docker
 
-3. Check Funnel is on:
+3. Check Funnel is on and PATH-RESTRICTED:
 
        tailscale funnel status
 
-   It should show https://benjamin-xps139350.tailf1a20b.ts.net -> 127.0.0.1:54321.
-   If it shows nothing:   sudo tailscale funnel --bg 54321
+   It should show the public URL with TWO path mounts, /rest/v1 and /auth/v1, each ->
+   127.0.0.1:54321. It must NOT show a bare `/` or `-> 127.0.0.1:54321` with no path: that
+   re-exposes the admin route /pg/ (arbitrary SQL as the database owner) to the internet.
+   If Funnel is empty or unrestricted, re-apply the lockdown (Backend/FUNNEL_LOCKDOWN.txt):
+
+       sudo tailscale funnel reset
+       sudo tailscale funnel --bg --set-path /rest/v1 http://127.0.0.1:54321/rest/v1
+       sudo tailscale funnel --bg --set-path /auth/v1 http://127.0.0.1:54321/auth/v1
+
+   Verify from OFF the laptop: bash checks/check_pentest.sh (section-1 CRITICAL checks must PASS).
 
 4. (Optional) Quick check that the keys are still right:
 
@@ -60,7 +70,7 @@ SHUT-DOWN
 
 2. Funnel can stay on. While Supabase is stopped, the app just gets an error and should
    retry later. To turn Funnel off completely:   sudo tailscale funnel reset
-   (Then turn it back on with `sudo tailscale funnel --bg 54321` next time.)
+   (Turn it back on with the two --set-path commands in start-up step 3, NOT a bare port.)
 
 3. Valhalla and the road matcher can stay on; they stop with the laptop and start again by
    themselves. While Supabase is stopped the matcher just retries every 30 s. To stop them
@@ -89,6 +99,8 @@ AFTER PULLING NEW CODE
    If the access rules changed:       bash checks/check_access.sh
    If the map functions changed:      bash checks/check_map_functions.sh
                                       bash checks/check_snapped_map.sh
+   After any change to Funnel or access rules, pentest from OFF the laptop:
+                                      bash checks/check_pentest.sh   (section 1 must PASS)
    If matcher/road_matcher.py or matcher/requirements.txt changed:
                                       bash matcher/install_matcher.sh
    If valhalla/docker-compose.yml changed:
