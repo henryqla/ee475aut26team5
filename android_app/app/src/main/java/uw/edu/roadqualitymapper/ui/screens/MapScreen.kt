@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,7 +70,6 @@ import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.JointType
 import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.RoundCap
 import com.google.android.gms.maps.model.StrokeStyle
 import com.google.android.gms.maps.model.StyleSpan
@@ -97,16 +95,12 @@ import kotlinx.coroutines.sync.withPermit
 import uw.edu.roadqualitymapper.BuildConfig
 import uw.edu.roadqualitymapper.data.AppSettings
 import uw.edu.roadqualitymapper.data.ColorMode
-import uw.edu.roadqualitymapper.data.Drive
 import uw.edu.roadqualitymapper.data.EventClass
 import uw.edu.roadqualitymapper.data.EventSpot
-import uw.edu.roadqualitymapper.data.RoadEvent
 import uw.edu.roadqualitymapper.data.RoadPiece
 import uw.edu.roadqualitymapper.data.RoadPieceKind
-import uw.edu.roadqualitymapper.data.Segment
-import uw.edu.roadqualitymapper.data.downloadDrives
+import uw.edu.roadqualitymapper.data.TripUploader
 import uw.edu.roadqualitymapper.data.shortMessage
-import uw.edu.roadqualitymapper.data.speedAdjustedRoughness
 import uw.edu.roadqualitymapper.data.supabase.SupabaseConnection
 import uw.edu.roadqualitymapper.data.supabase.SupabaseTripRepository
 import uw.edu.roadqualitymapper.ui.RoadQualityTiles
@@ -119,7 +113,10 @@ import uw.edu.roadqualitymapper.ui.joinPieces
 import uw.edu.roadqualitymapper.ui.linePath
 import uw.edu.roadqualitymapper.ui.metersFromPath
 import uw.edu.roadqualitymapper.ui.metersToPixels
+import uw.edu.roadqualitymapper.ui.SpotDot
+import uw.edu.roadqualitymapper.ui.eventDotBitmap
 import uw.edu.roadqualitymapper.ui.eventMarkerHue
+import uw.edu.roadqualitymapper.ui.spotDots
 import uw.edu.roadqualitymapper.ui.nextBand
 import uw.edu.roadqualitymapper.ui.roughnessColor
 import uw.edu.roadqualitymapper.ui.shiftPathRight
@@ -135,7 +132,6 @@ import kotlin.math.roundToInt
 
 private val UW_CAMPUS = LatLng(47.6553, -122.3035)
 private const val DEFAULT_ZOOM = 14f
-private const val DRIVE_BOUNDS_PADDING_PX = 120
 
 /**
  * Road lines are shown at every zoom, so you can always see where there's data. Pothole and
@@ -160,9 +156,6 @@ private data class WantedTiles(
     val nextBands: List<RoadTile>,   // the screen at the zoom bands just in and out
 )
 
-/** Trips line width on the ground, about one direction's lanes on a city street. */
-private const val ROAD_LINE_WIDTH_M = 5.0
-
 /**
  * Road quality lines snapped to a road (ROAD pieces) are as wide as the lanes in their direction:
  * lanes × LANE_WIDTH_M × LANE_FILL, a little narrower than the lanes so the road's edges show.
@@ -185,30 +178,21 @@ private const val ROAD_SIDE_GAP_M = 0.25
 private const val MIN_ROAD_LINE_WIDTH_DP = 4f
 
 /**
- * How far event markers and Trips lines are drawn to the right of where the car was, so the two
- * directions of a road don't sit on top of each other. 0: raw GPS already puts the car in its own
- * lane, and 3 m pushed lines off the road.
+ * How far event markers are drawn to the right of where the car was, so the two directions of a
+ * road don't sit on top of each other. 0: raw GPS already puts the car in its own lane, and 3 m
+ * pushed markers off the road.
  */
 private const val DIRECTION_OFFSET_M = 0.0
-
-/** What the map shows. Release builds always show Road quality. */
-private enum class MapView(val label: String) {
-    ROAD_QUALITY("Road quality"),   // every drive combined, from Ben's map functions
-    TRIPS("Trips"),                 // each trip drawn on its own, from Supabase
-}
 
 @Composable
 fun MapScreen(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val repository = remember { if (SupabaseConnection.isConfigured) SupabaseTripRepository() else null }
 
-    var view by rememberSaveable { mutableStateOf(MapView.ROAD_QUALITY) }
-    var drives by remember { mutableStateOf(emptyList<Drive>()) }                     // Trips
-    var pieces by remember { mutableStateOf(emptyList<RoadPiece>()) }                  // Road quality
-    var spots by remember { mutableStateOf(emptyList<EventSpot>()) }                   // Road quality
+    var pieces by remember { mutableStateOf(emptyList<RoadPiece>()) }
+    var spots by remember { mutableStateOf(emptyList<EventSpot>()) }
     var status by remember { mutableStateOf("") }
 
-    var mapLoaded by remember { mutableStateOf(false) }
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val cameraPositionState = rememberCameraPositionState {
         position = CameraPosition.fromLatLngZoom(UW_CAMPUS, DEFAULT_ZOOM)
@@ -249,23 +233,20 @@ fun MapScreen(modifier: Modifier = Modifier) {
         cameraPositionState.move(CameraUpdateFactory.newLatLngZoom(here, DEFAULT_ZOOM))
     }
 
-    // Trips: load whole trips when the view is picked.
-    LaunchedEffect(view) {
-        drives = emptyList()
-        if (view != MapView.TRIPS) return@LaunchedEffect
-        if (repository == null) {
-            status = NOT_CONFIGURED
-            return@LaunchedEffect
-        }
-        status = "Loading…"
-        status = try {
-            // Debug builds show fake trips too; release builds only real ones.
-            drives = repository.downloadDrives(includeFake = BuildConfig.DEBUG)
-            "${drives.size} trip(s)"
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            "Couldn't load: ${e.shortMessage()}"
+    // Asks the tile loading below to check the screen's tiles again without the map moving: tiles
+    // older than 5 minutes are reloaded (RoadQualityTiles.isFresh). On every return to the app, and
+    // when this phone has uploaded a drive (then every tile counts as out of date).
+    var refreshRequests by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        refreshRequests++
+        onPauseOrDispose { }
+    }
+    LaunchedEffect(Unit) {
+        TripUploader.status.collect { upload ->
+            if (upload.uploaded > 0) {
+                RoadQualityTiles.markAllStale()
+                refreshRequests++
+            }
         }
     }
 
@@ -276,8 +257,8 @@ fun MapScreen(modifier: Modifier = Modifier) {
     // (it's kept for later);
     // tiles still waiting their turn are dropped if the map has moved away from them.
     // Starts before the map has finished drawing, so both happen at once.
-    LaunchedEffect(view, mapSize) {
-        if (view != MapView.ROAD_QUALITY || mapSize == IntSize.Zero) return@LaunchedEffect
+    LaunchedEffect(mapSize) {
+        if (mapSize == IntSize.Zero) return@LaunchedEffect
         if (repository == null) {
             status = NOT_CONFIGURED
             return@LaunchedEffect
@@ -324,8 +305,9 @@ fun MapScreen(modifier: Modifier = Modifier) {
             }
         }
 
+        // A loaded tile that's out of date is loaded again; its old data stays on screen meanwhile.
         fun load(tile: RoadTile) {
-            if (tile in RoadQualityTiles.loaded || tile in queued || tile in loading) return
+            if (RoadQualityTiles.isFresh(tile) || tile in queued || tile in loading) return
             queued[tile] = loads.launch {
                 try {
                     requestSlots.withPermit {
@@ -355,11 +337,7 @@ fun MapScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // Each time the map comes to rest somewhere new. Null while it moves, so nothing loads
-        // mid-gesture. Watching the position too catches a move made before the map was ready
-        // (opening at the user's location), which never sets isMoving.
-        snapshotFlow { if (cameraPositionState.isMoving) null else cameraPositionState.position }.collect { resting ->
-            if (resting == null) return@collect
+        fun loadAroundScreen() {
             val (visible, ring, nextBands) = wantedTiles()
             val wanted = (visible + ring + nextBands).toSet()
             // Tiles still waiting their turn that the map has moved away from: drop them, so the
@@ -370,17 +348,20 @@ fun MapScreen(modifier: Modifier = Modifier) {
             nextBands.forEach(::load)
             show()
         }
-    }
 
-    // Trips: zoom to the drives once both the map and the data are ready
-    // (bounds-based camera moves crash if the map hasn't been laid out yet).
-    LaunchedEffect(mapLoaded, drives) {
-        val points = drives.flatMap { drive -> drive.segments.mapNotNull { it.latLng() } }
-        if (!mapLoaded || points.isEmpty()) return@LaunchedEffect
-        val bounds = LatLngBounds.builder()
-            .apply { points.forEach { include(it) } }
-            .build()
-        cameraPositionState.animate(CameraUpdateFactory.newLatLngBounds(bounds, DRIVE_BOUNDS_PADDING_PX))
+        // Also when the map hasn't moved: back from another app, or a drive just uploaded.
+        launch {
+            snapshotFlow { refreshRequests }.collect {
+                if (!cameraPositionState.isMoving) loadAroundScreen()
+            }
+        }
+
+        // Each time the map comes to rest somewhere new. Null while it moves, so nothing loads
+        // mid-gesture. Watching the position too catches a move made before the map was ready
+        // (opening at the user's location), which never sets isMoving.
+        snapshotFlow { if (cameraPositionState.isMoving) null else cameraPositionState.position }.collect { resting ->
+            if (resting != null) loadAroundScreen()
+        }
     }
 
     // Line widths depend on the zoom and, a little, on the latitude. Read through derivedStateOf,
@@ -392,16 +373,17 @@ fun MapScreen(modifier: Modifier = Modifier) {
     val latitude by remember {
         derivedStateOf { cameraPositionState.position.target.latitude.roundToInt().toDouble() }
     }
-    val lineWidthPx = max(
-        metersToPixels(ROAD_LINE_WIDTH_M, zoom, latitude, density),
-        MIN_ROAD_LINE_WIDTH_DP * density,
-    )
-    // Road quality lines each have their own width on the ground (see lineWidthM).
+    // Each line has its own width on the ground (see lineWidthM).
     val pixelsPerMeter = metersToPixels(1.0, zoom, latitude, density)
     val minLineWidthPx = MIN_ROAD_LINE_WIDTH_DP * density
     // Road quality pieces joined into as few lines as possible (RoadLines.kt), redone only when
     // the pieces change.
     val roadLines = remember(pieces) { joinPieces(pieces) }
+    // Only potholes and speed bumps are shown; unknown bumps stay in the data for tuning.
+    val shownSpots = remember(spots) { spots.filter { it.eventClass != EventClass.UNKNOWN } }
+    // Zoomed out: merged again only every half zoom level, not on every step of a pinch.
+    val dotZoom = floor(zoom * 2f) / 2f
+    val dots = remember(shownSpots, dotZoom) { spotDots(shownSpots, dotZoom) }
     Box(modifier.onSizeChanged { mapSize = it }) {
         GoogleMap(
             modifier = Modifier.fillMaxSize(),
@@ -410,33 +392,31 @@ fun MapScreen(modifier: Modifier = Modifier) {
             uiSettings = MapUiSettings(compassEnabled = false),
             // Light or dark map with the app's theme (Settings > Theme), not the phone's.
             mapColorScheme = if (LocalDarkTheme.current) ComposeMapColorScheme.DARK else ComposeMapColorScheme.LIGHT,
-            onMapLoaded = { mapLoaded = true },
             // Tapping a road shows its roughness. The lines themselves aren't clickable, since one
             // line covers many pieces.
             onMapClick = { point ->
-                if (view == MapView.ROAD_QUALITY) {
-                    pieceAt(point, pieces, pixelsPerMeter, density)?.let { piece ->
-                        status = "%.3f g · %d drive(s)".format(piece.roughness, piece.drives)
-                    }
+                pieceAt(point, pieces, pixelsPerMeter, density)?.let { piece ->
+                    status = "%.3f g · %d drive(s)".format(piece.roughness, piece.drives)
                 }
             },
         ) {
-            if (view == MapView.ROAD_QUALITY) {
-                // Keyed by each line's first piece, so when a tile loads, the lines already drawn
-                // stay as they are and only new or longer ones are redrawn.
-                roadLines.forEach { line ->
-                    key(line.first().pieceId) {
-                        RoadLineOnMap(line, max((line.first().lineWidthM() * pixelsPerMeter).toFloat(), minLineWidthPx), colorMode)
-                    }
-                }
-                // Only potholes and speed bumps are shown; unknown bumps stay in the data for tuning.
-                if (zoom >= MIN_EVENT_MARKER_ZOOM) {
-                    spots.filter { it.eventClass != EventClass.UNKNOWN }.forEach { spot ->
-                        key(spot.lat, spot.lon, spot.eventClass) { EventSpotMarker(spot, colorMode) }
-                    }
+            // Keyed by each line's first piece, so when a tile loads, the lines already drawn
+            // stay as they are and only new or longer ones are redrawn.
+            roadLines.forEach { line ->
+                key(line.first().pieceId) {
+                    RoadLineOnMap(line, max((line.first().lineWidthM() * pixelsPerMeter).toFloat(), minLineWidthPx), colorMode)
                 }
             }
-            if (view == MapView.TRIPS) drives.forEach { drive -> DriveOnMap(drive, lineWidthPx, colorMode) }
+            // Pins zoomed in; further out, small dots, merged where they'd overlap (EventDots.kt).
+            if (zoom >= MIN_EVENT_MARKER_ZOOM) {
+                shownSpots.forEach { spot ->
+                    key(spot.lat, spot.lon, spot.eventClass) { EventSpotMarker(spot, colorMode) }
+                }
+            } else {
+                dots.forEach { dot ->
+                    key(dot.eventClass, dot.lat, dot.lon) { EventDotMarker(dot, colorMode, density) }
+                }
+            }
             myLocation?.let { MyLocationDot(it, density) }
         }
 
@@ -455,15 +435,10 @@ fun MapScreen(modifier: Modifier = Modifier) {
 
         // What the colors mean, in the current color-blind mode. Bottom center, between Google's
         // logo (bottom left, which must stay visible) and the zoom buttons (bottom right).
-        if (view == MapView.ROAD_QUALITY) {
-            MapLegend(colorMode, Modifier.align(Alignment.BottomCenter).padding(12.dp))
-        }
+        MapLegend(colorMode, Modifier.align(Alignment.BottomCenter).padding(12.dp))
 
-        val topBar = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(10.dp)
-        if (BuildConfig.DEBUG) {
-            DebugBar(view = view, onViewChange = { view = it }, status = status, modifier = topBar)
-        } else if (status.isNotEmpty()) {
-            MapOverlayCard(topBar) {
+        if (status.isNotEmpty()) {
+            MapOverlayCard(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(10.dp)) {
                 Text(status, style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -589,40 +564,8 @@ private suspend fun loadTile(repository: SupabaseTripRepository, tile: RoadTile)
     TileData(pieces.await(), spots.await())
 }
 
-/** Debug builds only: pick what the map shows. */
-@Composable
-private fun DebugBar(
-    view: MapView,
-    onViewChange: (MapView) -> Unit,
-    status: String,
-    modifier: Modifier = Modifier,
-) {
-    MapOverlayCard(modifier) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MapView.entries.forEach { option ->
-                    FilterChip(
-                        selected = view == option,
-                        onClick = { onViewChange(option) },
-                        label = { Text(option.label) },
-                        modifier = Modifier.padding(end = 8.dp),
-                        shape = RoundedCornerShape(50),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                }
-            }
-            if (status.isNotEmpty()) {
-                Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
 /**
- * Road quality view: pieces of road joined end to end (joinPieces in RoadLines.kt), drawn as one
+ * Pieces of road joined end to end (joinPieces in RoadLines.kt), drawn as one
  * line with each piece in its own color. Snapped pieces on a two-way road are moved to their
  * direction's side of the road. Not clickable: a tap is matched to its piece in onMapClick.
  */
@@ -736,7 +679,7 @@ private fun withAlpha(color: Int, alpha: Float): Int =
 private fun RoadPiece.lineWidthM(): Double =
     if (kind == RoadPieceKind.ROAD) (lanesDir ?: 1).coerceIn(1, 8) * LANE_WIDTH_M * LANE_FILL else CELL_LINE_WIDTH_M
 
-/** Road quality view: a pothole or speed bump spot, merged over every drive that hit it. */
+/** A pothole or speed bump spot, merged over every drive that hit it. */
 @Composable
 @GoogleMapComposable
 private fun EventSpotMarker(spot: EventSpot, colorMode: ColorMode) {
@@ -745,112 +688,53 @@ private fun EventSpotMarker(spot: EventSpot, colorMode: ColorMode) {
         // On its direction's side of the road, like the road pieces. No heading: leave it centered.
         spot.headingDeg?.let { shiftRight(point, headingDirection(it), DIRECTION_OFFSET_M) } ?: point
     }
-    EventMarker(
-        colorMode = colorMode,
-        eventClass = spot.eventClass,
-        position = position,
-        // 0 g means no device reading (an older hand label), so no g is shown then.
-        snippet = "Hit by %d of %d drives".format(spot.hits, spot.passes) +
-            (if (spot.maxPeakZ > 0) " · %.1f g".format(spot.maxPeakZ) else ""),
+    EventMarker(colorMode = colorMode, eventClass = spot.eventClass, position = position, snippet = spotSnippet(spot))
+}
+
+/** What tapping a spot's pin or dot says about it. */
+private fun spotSnippet(spot: EventSpot): String =
+    // 0 g means no device reading (an older hand label), so no g is shown then.
+    "Hit by %d of %d drives".format(spot.hits, spot.passes) +
+        (if (spot.maxPeakZ > 0) " · %.1f g".format(spot.maxPeakZ) else "")
+
+private fun eventTitle(eventClass: EventClass): String = when (eventClass) {
+    EventClass.POTHOLE -> "Pothole"
+    EventClass.SPEED_BUMP -> "Speed bump"
+    EventClass.UNKNOWN -> "Bump"
+}
+
+/**
+ * Zoomed out: a small dot for one spot, or a bigger one with a count for several merged
+ * (EventDots.kt), in the same color as the pins. Drawn above the roads, below the location dot.
+ */
+@Composable
+@GoogleMapComposable
+private fun EventDotMarker(dot: SpotDot, colorMode: ColorMode, density: Float) {
+    val count = dot.spots.size
+    val color = android.graphics.Color.HSVToColor(floatArrayOf(eventMarkerHue(dot.eventClass, colorMode), 0.85f, 0.9f))
+    val icon = remember(color, count, density) { BitmapDescriptorFactory.fromBitmap(eventDotBitmap(color, count, density)) }
+    val single = dot.spots.singleOrNull()
+    val plural = if (dot.eventClass == EventClass.SPEED_BUMP) "speed bumps" else "potholes"
+    Marker(
+        state = rememberUpdatedMarkerState(LatLng(dot.lat, dot.lon)),
+        icon = icon,
+        anchor = Offset(0.5f, 0.5f),
+        zIndex = EVENT_DOT_Z_INDEX,
+        title = if (single != null) eventTitle(dot.eventClass) else "$count $plural",
+        snippet = single?.let(::spotSnippet) ?: "Zoom in to see each one",
     )
 }
 
-/** One trip: its road lines and its event markers, shifted to the side of the road it drove on. */
-@Composable
-@GoogleMapComposable
-private fun DriveOnMap(drive: Drive, lineWidthPx: Float, colorMode: ColorMode) {
-    // Drawn: segments with a GPS fix and a heading. Without a heading the car was barely moving,
-    // and its GPS points jitter in place, which made the line zigzag. Road quality leaves them
-    // out too. Where segments are missing for a while (lost GPS or device link), the line breaks
-    // instead of jumping straight across the gap.
-    val stretches = remember(drive) {
-        splitAtGaps(drive.segments.filter { it.latLng() != null && it.headingDeg != null })
-    }
-    stretches.forEach { RoadLine(it, lineWidthPx, colorMode) }
-
-    // Events without a GPS fix can't be placed; skip them.
-    drive.events.filter { it.latLng() != null }.forEach { event ->
-        // A user label wins, except UNKNOWN, which means "not sure" (contract §7).
-        val eventClass = event.userLabel?.takeIf { it != EventClass.UNKNOWN } ?: event.eventClass
-        // Only potholes and speed bumps are shown; unknown bumps stay in the data for tuning.
-        if (eventClass == EventClass.UNKNOWN) return@forEach
-        val position = remember(event) {
-            // On its direction's side of the road, like the line. No heading: leave it unshifted.
-            event.headingDeg?.let { shiftRight(event.latLng()!!, headingDirection(it), DIRECTION_OFFSET_M) }
-                ?: event.latLng()!!
-        }
-        EventMarker(
-            colorMode = colorMode,
-            eventClass = eventClass,
-            position = position,
-            snippet = (if (event.peakZ > 0) "%.1f g · ".format(event.peakZ) else "") +
-                "%d%% sure".format((event.conf * 100).toInt()),
-        )
-    }
-}
-
-/** A gap longer than this between two segments breaks a trip's line. */
-private const val MAX_SEGMENT_GAP_MS = 5_000L
-
-/** Splits a trip's segments into stretches with no gap longer than [MAX_SEGMENT_GAP_MS]. */
-private fun splitAtGaps(segments: List<Segment>): List<List<Segment>> {
-    val stretches = mutableListOf<MutableList<Segment>>()
-    segments.forEach { segment ->
-        val previous = stretches.lastOrNull()?.last()
-        if (previous == null || segment.tMid - previous.tMid > MAX_SEGMENT_GAP_MS) {
-            stretches += mutableListOf(segment)
-        } else {
-            stretches.last() += segment
-        }
-    }
-    return stretches
-}
-
-/** One unbroken stretch of a trip, its color fading from each segment's roughness to the next. */
-@Composable
-@GoogleMapComposable
-private fun RoadLine(located: List<Segment>, lineWidthPx: Float, colorMode: ColorMode) {
-    val path = remember(located) { located.mapNotNull { it.latLng() } }
-    if (path.size < 2) return
-    val shiftedPath = remember(path) { shiftPathRight(path, DIRECTION_OFFSET_M) }
-    // Each piece between two points fades from the first point's color to the second's.
-    // A span covers one piece by default, so there's one span per piece.
-    val dark = LocalDarkTheme.current
-    val spans = remember(located, colorMode, dark) {
-        val colors = located.map {
-            roughnessColor(speedAdjustedRoughness(it.rmsZ, it.speedMps), colorMode, dark).toArgb()
-        }
-        (1 until colors.size).map { i ->
-            StyleSpan(StrokeStyle.gradientBuilder(colors[i - 1], colors[i]).build())
-        }
-    }
-    Polyline(
-        points = shiftedPath,
-        spans = spans,
-        width = lineWidthPx,
-        startCap = RoundCap(),
-        endCap = RoundCap(),
-        jointType = JointType.ROUND,
-    )
-}
-
-private fun Segment.latLng(): LatLng? = if (lat != null && lon != null) LatLng(lat, lon) else null
-
-private fun RoadEvent.latLng(): LatLng? = if (lat != null && lon != null) LatLng(lat, lon) else null
+private const val EVENT_DOT_Z_INDEX = 5f
 
 /** A pothole or speed bump pin, colored for the chosen color mode (see eventMarkerHue). */
 @Composable
 @GoogleMapComposable
 private fun EventMarker(colorMode: ColorMode, eventClass: EventClass, position: LatLng, snippet: String) {
-    val title = when (eventClass) {
-        EventClass.POTHOLE -> "Pothole"
-        EventClass.SPEED_BUMP -> "Speed bump"
-        EventClass.UNKNOWN -> "Bump"
-    }
     val hue = eventMarkerHue(eventClass, colorMode)
     Marker(
         state = rememberUpdatedMarkerState(position = position),
-        title = title,
+        title = eventTitle(eventClass),
         snippet = snippet,
         icon = BitmapDescriptorFactory.defaultMarker(hue),
     )
