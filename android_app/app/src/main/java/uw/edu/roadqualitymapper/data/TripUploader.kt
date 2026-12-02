@@ -30,11 +30,14 @@ data class UploadStatus(
     val uploading: Boolean = false,
     val lastResult: String? = null,   // e.g. "Uploaded 120" or the error
     val failed: Boolean = false,      // the last try didn't get everything up
+    val uploaded: Int = 0,            // segments and events the last try sent
+    val finishedAt: Long = 0L,        // epoch ms the last try ended
 )
 
 /**
  * Sends everything in the phone's database that isn't on Supabase yet. Called every minute during
- * a trip, when a trip stops, at app start, and from the Drive screen's "Upload now".
+ * a trip, when a trip stops, from the Drive screen's "Upload now", and by UploadWork (at app start,
+ * and whenever an upload has to wait for signal, even with the app closed).
  * Safe to call any time: calls run one at a time, and re-sent rows are skipped by the server.
  */
 object TripUploader {
@@ -48,30 +51,37 @@ object TripUploader {
     private val _status = MutableStateFlow(UploadStatus())
     val status: StateFlow<UploadStatus> = _status.asStateFlow()
 
-    suspend fun uploadPending(context: Context) {
+    /**
+     * Returns false if the upload failed (no signal, server down) and is worth trying again.
+     * Rows the server rejects don't count: trying again wouldn't change anything.
+     */
+    suspend fun uploadPending(context: Context): Boolean {
         if (!SupabaseConnection.isConfigured) {
             _status.value = UploadStatus(lastResult = "Server not set up", failed = true)
-            return
+            return true
         }
-        lock.withLock {
+        return lock.withLock {
             _status.value = _status.value.copy(uploading = true)
-            _status.value = try {
+            try {
                 val rows = upload(RoadDatabase.get(context).dao(), SupabaseTripRepository())
                 val kept = rejectedSegments.size + rejectedEvents.size
-                when {
+                _status.value = when {
                     kept > 0 -> UploadStatus(
                         lastResult = "Uploaded $rows, $kept kept on phone: broke $lastBrokenRule",
                         failed = true,
                     )
                     rows > 0 -> UploadStatus(lastResult = "Uploaded $rows")
                     else -> UploadStatus(lastResult = "All uploaded")
-                }
+                }.copy(uploaded = rows, finishedAt = System.currentTimeMillis())
+                true
             } catch (e: CancellationException) {
+                _status.value = _status.value.copy(uploading = false)
                 throw e
             } catch (e: Exception) {
                 // Nothing is lost: rows stay marked as not uploaded and go next time.
                 Log.w(TAG, "Upload failed", e)
-                UploadStatus(lastResult = "Upload failed, will retry: ${e.shortMessage()}", failed = true)
+                _status.value = UploadStatus(lastResult = "Upload failed, will retry: ${e.shortMessage()}", failed = true)
+                false
             }
         }
     }

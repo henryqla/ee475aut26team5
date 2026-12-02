@@ -30,15 +30,16 @@ data class ZoomBand(val pieceM: Int, val tileZoom: Int, val withEvents: Boolean)
 
 /**
  * Longer pieces when zoomed out, so a big area loads fewer rows (3000 m is the server's longest).
- * Pins only from zoom 13 in (MIN_EVENT_MARKER_ZOOM in MapScreen): further out they'd pile up.
+ * Potholes and speed bumps at every zoom: pins from zoom 13 in, small merged dots further out
+ * (EventDots.kt). There are few enough of them that even the biggest tiles load quickly.
  */
 fun zoomBand(zoom: Float): ZoomBand = when {
     zoom >= 15f -> ZoomBand(pieceM = 15, tileZoom = 14, withEvents = true)     // tiles ≈ 1.7 km
     zoom >= 14f -> ZoomBand(pieceM = 60, tileZoom = 13, withEvents = true)     // ≈ 3.3 km
     zoom >= 13f -> ZoomBand(pieceM = 240, tileZoom = 12, withEvents = true)    // ≈ 6.6 km
-    zoom >= 11f -> ZoomBand(pieceM = 960, tileZoom = 10, withEvents = false)   // ≈ 26 km
-    zoom >= 8f -> ZoomBand(pieceM = 3000, tileZoom = 7, withEvents = false)    // ≈ 210 km
-    else -> ZoomBand(pieceM = 3000, tileZoom = max(0, floor(zoom).toInt() - 1), withEvents = false)
+    zoom >= 11f -> ZoomBand(pieceM = 960, tileZoom = 10, withEvents = true)    // ≈ 26 km
+    zoom >= 8f -> ZoomBand(pieceM = 3000, tileZoom = 7, withEvents = true)     // ≈ 210 km
+    else -> ZoomBand(pieceM = 3000, tileZoom = max(0, floor(zoom).toInt() - 1), withEvents = true)
 }
 
 /** Google Maps' closest zoom. */
@@ -73,16 +74,41 @@ data class RoadTile(val band: ZoomBand, val x: Int, val y: Int) {
         }
 }
 
-/** What the server sent for one tile. */
-class TileData(val pieces: List<RoadPiece>, val spots: List<EventSpot>)
+/** What the server sent for one tile, and when. */
+class TileData(
+    val pieces: List<RoadPiece>,
+    val spots: List<EventSpot>,
+    val loadedAt: Long = System.currentTimeMillis(),
+)
 
 /** Tiles loaded while the app is open. Only touched from the main thread. */
 object RoadQualityTiles {
     /** Enough for a lot of panning; the least recently used go first. */
     private const val MAX_TILES = 400
 
+    /**
+     * A tile older than this is loaded again the next time it's wanted (its old data stays on
+     * screen meanwhile), so new drives show up without restarting the app. 5 min also covers the
+     * server matching a finished trip to roads, which takes from seconds to a few minutes.
+     */
+    private const val MAX_TILE_AGE_MS = 5 * 60_000L
+
     val loaded: MutableMap<RoadTile, TileData> = object : LinkedHashMap<RoadTile, TileData>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RoadTile, TileData>?) = size > MAX_TILES
+    }
+
+    /** Tiles loaded before this (epoch ms) are out of date, whatever their age. */
+    private var staleBefore = 0L
+
+    /** Every loaded tile is out of date: this phone just uploaded a drive. */
+    fun markAllStale() {
+        staleBefore = System.currentTimeMillis()
+    }
+
+    /** Loaded, and recent enough not to load again. */
+    fun isFresh(tile: RoadTile): Boolean {
+        val data = loaded[tile] ?: return false
+        return data.loadedAt >= staleBefore && System.currentTimeMillis() - data.loadedAt < MAX_TILE_AGE_MS
     }
 }
 
