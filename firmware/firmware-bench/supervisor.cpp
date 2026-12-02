@@ -1,12 +1,25 @@
 /*
  * File:        supervisor.cpp
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-18
- * Version:     0.1.2-bench
- * Change:      Record mode (cnn-record-train-handoff.md v0.4, request 1): HLT
- *              carries snap_drops, the sum of the counts from dsp and
- *              serial_out heartbeats (always 0 in product builds, where
- *              serial_out does not print it).
+ * Date:        2026-11-25
+ * Version:     0.2.0-bench
+ * Change:      0.2.0-bench (ble-event-link-handoff.md, request H; owner
+ *              approved this file's edit, 2026-11-25): the inference task now
+ *              also sends evt messages to ble_q and reports its drops in its
+ *              heartbeat's ble_q_drops. HLT's ble_q_drops is now dsp's plus
+ *              inference's, so a lost evt shows in HLT (B14, BLE-6). Nothing
+ *              else changed.
+ *              0.1.5-bench (training-live-inference-handoff.md, request F):
+ *              the inference task is a fifth heartbeat sender. Its counters
+ *              (inferences, inf_skips, last and longest Invoke time) go into
+ *              HLT, and its out_q drops into out_q_drops. A model fault
+ *              (F5-F8, carried in its heartbeat) never enters the safe state
+ *              (owner, 2026-11-24): HLT goes on, followed each second by an
+ *              FLT line with the model fault. enter_safe_state() and the F3/F4
+ *              path are unchanged.
+ *              0.1.4-bench (manual-recording-overhaul-handoff.md, request A):
+ *              snap_drops removed with the snapshots. Nothing else changed.
+ *              0.1.2-bench: HLT carried snap_drops (record builds).
  *              0.1.1-bench: IMU recovery. F1/F2 arrive as SYS_IMU_DOWN and no longer enter
  *              the safe state: imu_acq keeps running and retries. While down,
  *              FLT and IMU-down go out every second as before; on SYS_IMU_UP,
@@ -18,7 +31,9 @@
  *              and sends one line: HLT when healthy, FLT while the IMU is down
  *              (recoverable) or after a fatal fault (F3/F4), which enters the
  *              one latched safe state until reset. While faulted it also sends
- *              an IMU-down notice to ble_link every second. Repeating them
+ *              an IMU-down notice to ble_link every second. While a model
+ *              fault has stopped inference, HLT is followed by an FLT line
+ *              with that fault (F5-F8) every second. Repeating them
  *              means a monitor opened late, or a phone that connects late,
  *              still sees the fault.
  */
@@ -62,7 +77,7 @@ void sys_fault_and_stop(QueueHandle_t sys_q, task_id_t task, fault_code_t code) 
 
 /**
  * The one latched safe state, for fatal faults (F3, F4). Same steps, same
- * order, for every fatal code: stop sampling and detection. serial_out and ble_link keep running so the fault
+ * order, for every fatal code: stop sampling and processing (imu_acq, dsp). serial_out and ble_link keep running so the fault
  * still reaches Serial and the app. Called only by supervisor_task, only once.
  * @param ctx  Handles of the tasks to stop.
  * @return None.
@@ -81,13 +96,18 @@ void supervisor_task(void *param) {
   uint32_t drdy_timeouts = 0;
   uint32_t dsp_out_q_drops = 0;
   uint32_t ble_out_q_drops = 0;
-  uint32_t ble_q_drops = 0;
+  uint32_t dsp_ble_q_drops = 0;  // Segments dsp could not queue for BLE
+  uint32_t inf_ble_q_drops = 0;  // Events the inference task could not queue for BLE
   uint32_t ble_sent = 0;
   uint32_t ble_fails = 0;
   uint32_t serial_drops = 0;
   uint32_t imu_recoveries = 0;
-  uint32_t dsp_snap_drops = 0;   // Record mode: snapshots dsp could not fill or queue
-  uint32_t ser_snap_drops = 0;   // Record mode: snapshots serial_out abandoned mid-send
+  uint32_t inf_out_q_drops = 0;
+  uint32_t inferences = 0;
+  uint32_t inf_skips = 0;
+  uint32_t lat_last_us = 0;
+  uint32_t lat_max_us = 0;
+  fault_code_t model_fault = FAULT_NONE;  // F5-F8 from the inference heartbeat
   uint32_t own_out_q_drops = 0;  // HLT / FLT lines this task could not queue
 
   // Every task gets a full HEARTBEAT_TIMEOUT_MS from now before it counts as
@@ -140,15 +160,21 @@ void supervisor_task(void *param) {
         imu_recoveries = m.imu_recoveries;
       } else if (m.task == TASK_DSP) {
         dsp_out_q_drops = m.out_q_drops;
-        ble_q_drops = m.ble_q_drops;
-        dsp_snap_drops = m.snap_drops;
+        dsp_ble_q_drops = m.ble_q_drops;
       } else if (m.task == TASK_BLE_LINK) {
         ble_out_q_drops = m.out_q_drops;
         ble_sent = m.ble_sent;
         ble_fails = m.ble_fails;
       } else if (m.task == TASK_SERIAL_OUT) {
         serial_drops = m.serial_drops;
-        ser_snap_drops = m.snap_drops;
+      } else if (m.task == TASK_INFERENCE) {
+        inf_out_q_drops = m.out_q_drops;
+        inf_ble_q_drops = m.ble_q_drops;
+        inferences = m.inferences;
+        inf_skips = m.inf_skips;
+        lat_last_us = m.lat_last_us;
+        lat_max_us = m.lat_max_us;
+        model_fault = m.fault;
       }
     }
 
@@ -182,14 +208,18 @@ void supervisor_task(void *param) {
       out.hlt.t_ms = (uint32_t)(now_us / 1000);
       out.hlt.samples = samples;
       out.hlt.sample_q_drops = sample_q_drops;
-      out.hlt.out_q_drops = dsp_out_q_drops + ble_out_q_drops + own_out_q_drops;
+      out.hlt.out_q_drops = dsp_out_q_drops + ble_out_q_drops + inf_out_q_drops +
+                            own_out_q_drops;
       out.hlt.drdy_timeouts = drdy_timeouts;
-      out.hlt.ble_q_drops = ble_q_drops;
+      out.hlt.ble_q_drops = dsp_ble_q_drops + inf_ble_q_drops;
       out.hlt.ble_sent = ble_sent;
       out.hlt.ble_fails = ble_fails;
       out.hlt.serial_drops = serial_drops;
       out.hlt.imu_recoveries = imu_recoveries;
-      out.hlt.snap_drops = dsp_snap_drops + ser_snap_drops;
+      out.hlt.inferences = inferences;
+      out.hlt.inf_skips = inf_skips;
+      out.hlt.lat_last_us = lat_last_us;
+      out.hlt.lat_max_us = lat_max_us;
     } else {
       out.tag = OUT_FLT;
       out.flt.code = safe ? fault : imu_down;  // A fatal fault outranks F1/F2
@@ -203,6 +233,16 @@ void supervisor_task(void *param) {
     }
     if (xQueueSend(ctx->out_q, &out, 0) != pdTRUE) {
       own_out_q_drops++;
+    }
+    // A model fault stops inference only: streaming goes on, so HLT went out
+    // above, and the fault follows it every second (owner, 2026-11-24).
+    if (out.tag == OUT_HLT && model_fault != FAULT_NONE) {
+      out_msg_t mf = {};
+      mf.tag = OUT_FLT;
+      mf.flt.code = model_fault;
+      if (xQueueSend(ctx->out_q, &mf, 0) != pdTRUE) {
+        own_out_q_drops++;
+      }
     }
   }
 }
