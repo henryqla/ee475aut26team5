@@ -66,7 +66,7 @@ Any change to how the parts talk to each other goes there first.
 > The first draft lives on the [`firmware`](https://github.com/henryqla/ee475aut26team5/tree/firmware) branch and has not been merged
 > into `main` yet.
 
-Arduino sketch `road_quality_fw/` (v0.3.0-pcb) for the team's custom PCB: an
+Arduino sketch `road_quality_fw/` (v0.3.1-pcb) for the team's custom PCB: an
 ESP32-S3-WROOM-1-N16R8 with an LSM6DSO32X 6-axis IMU on SPI. It is built as six FreeRTOS tasks
 connected by queues:
 
@@ -81,7 +81,8 @@ connected by queues:
 - **`serial_out`** owns the USB serial port and streams every sample, segments, model outputs,
   detections and health lines.
 - **`supervisor`** watches every task's heartbeat and the IMU, and reports faults on Serial and
-  to the app.
+  to the app. It also runs the IMU temperature warning: LED1 blinks over 100 °F, and LED1 and
+  LED2 blink together over 110 °F.
 
 Every tunable value is in `config.h` and every pin is in `board_pins.h`. The same code also
 builds for a breadboarded DevKitC-1 as `firmware-bench/`, where new features are tested first.

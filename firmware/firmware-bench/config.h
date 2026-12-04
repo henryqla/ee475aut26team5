@@ -1,9 +1,14 @@
 /*
  * File:        config.h
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-25
- * Version:     0.2.0-bench
- * Change:      0.2.0-bench (ble-event-link-handoff.md, request H; owner,
+ * Date:        2026-12-04
+ * Version:     0.2.1-bench
+ * Change:      0.2.1-bench (IMU temperature warning; owner approved the plan,
+ *              2026-12-04): FW_VERSION 0.2.1-bench. New: TEMP_WARN_F (100 F),
+ *              TEMP_CRIT_F (110 F), TEMP_HYST_F (2 F), LED_BLINK_HALF_MS (100,
+ *              5 Hz). The DevKit has no LED1 / LED2, so here the warning shows
+ *              only in TEMP lines; road_quality_fw 0.3.1-pcb drives the LEDs.
+ *              0.2.0-bench (ble-event-link-handoff.md, request H; owner,
  *              2026-11-25): every DET also goes to the app as an evt message.
  *              FW_VERSION is 0.2.0-bench (B10). DET_LOCKOUT_MS is still 2000
  *              (set in 0.1.5-bench; now B7); DET_CONF stays 0.60 (B8). Comments
@@ -45,7 +50,7 @@
 // Macros: firmware identity
 // ============================================================================
 
-#define FW_VERSION            "0.2.0-bench"  // Printed in BOOT and sent in status. Must not
+#define FW_VERSION            "0.2.1-bench"  // Printed in BOOT and sent in status. Must not
                                              // start with "fake". Bench trips upload as REAL
                                              // and Ben deletes them by this version, so tell
                                              // Henry before changing it
@@ -129,6 +134,24 @@
 #define INFER_READY_TIMEOUT_MS 5000    // DRAFT. setup() waits at most this long for the model to
                                        // load and pass its self-test before starting the other
                                        // tasks (it normally takes well under 1 s)
+
+// ============================================================================
+// Macros: IMU temperature warning
+// ============================================================================
+
+// The IMU's own temperature sensor (the die, not the air: the board's own heat
+// adds to it), read in every sample's burst. Once a second the supervisor
+// prints it in a TEMP line and sets LED1 / LED2 (status_led.cpp): over
+// TEMP_WARN_F LED1 blinks, over TEMP_CRIT_F LED1 and LED2 blink together. A
+// warning only: no fault, nothing stops. The bench DevKit has no LEDs, so there
+// it shows only in TEMP lines. The part is rated to 85 C (185 F).
+#define TEMP_WARN_F           100.0f   // DECIDED (owner, 2026-12-04). Over this, F: LED1 blinks
+#define TEMP_CRIT_F           110.0f   // DECIDED (owner, 2026-12-04). Over this, F: both LEDs blink
+#define TEMP_HYST_F           2.0f     // DECIDED (owner, 2026-12-04). A level clears only once the
+                                       // reading is this far below its threshold (98 / 108 F), so
+                                       // the LEDs do not flicker at a threshold
+#define LED_BLINK_HALF_MS     100      // DECIDED (owner, 2026-12-04). LED on time = off time, ms:
+                                       // 100 gives 5 Hz
 
 // ============================================================================
 // Macros: BLE (data contract section 3)

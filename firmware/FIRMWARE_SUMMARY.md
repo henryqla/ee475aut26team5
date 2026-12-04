@@ -5,12 +5,13 @@ sketch does, how the main firmware is structured, and the design choices behind 
 interface is defined in [`docs/data-contract.md`](../docs/data-contract.md); this summary refers to
 it as "the contract".
 
-**Status:** the main firmware (`road_quality_fw`) is now **v0.3.0-pcb**: the PCB build of the bench
-firmware (`firmware-bench` 0.2.0-bench), which detects potholes and speed bumps with an on-device
-CNN instead of thresholds. On the DevKit bench it has passed the BLE event-link tests with the
-Android app. **On the PCB it is not tested yet** (tests PCB-1 to PCB-6). The previous version,
-v0.2.0 (threshold detection), ran on the team PCB and was tested end to end with the app; it is in
-git at commit `88d2d1e`.
+**Status:** the main firmware (`road_quality_fw`) is now **v0.3.1-pcb**: the PCB build of the bench
+firmware (`firmware-bench` 0.2.1-bench), which detects potholes and speed bumps with an on-device
+CNN instead of thresholds. On the DevKit bench, 0.2.0-bench passed the BLE event-link tests with
+the Android app. **On the PCB it is not tested yet** (tests PCB-1 to PCB-6). 0.3.1-pcb /
+0.2.1-bench add the IMU temperature warning on LED1 / LED2 (section 2.9), also not tested yet
+(TMP-1 to TMP-6). The previous version, v0.2.0 (threshold detection), ran on the team PCB and was
+tested end to end with the app; it is in git at commit `88d2d1e`.
 
 ---
 
@@ -29,7 +30,7 @@ git at commit `88d2d1e`.
 - **MCU:** ESP32-S3-WROOM-1-N16R8 on the team's custom PCB (dual core, 16 MB flash)
 - **IMU:** ST LSM6DSO32X 6-axis accelerometer + gyroscope, on SPI
 - **Pins:** SCK 14, MISO 12, MOSI 13, CS 21, INT1 (data-ready) 11 (from `pin-map.md` v0.1; the
-  DevKit bench is wired to the same GPIOs)
+  DevKit bench is wired to the same GPIOs), LED1 15 and LED2 16 (PCB only)
 - **Serial / upload:** the S3's native USB (GPIO19/20); the PCB has no USB-UART bridge
 
 ---
@@ -54,6 +55,8 @@ git at commit `88d2d1e`.
 - **Fault handling**: the IMU recovers from a loose wire or power loss without a reset, a model
   problem stops only inference, and other faults enter one safe state. All are reported on Serial
   and to the app.
+- **IMU temperature warning**: LED1 blinks when the IMU reads over 100 °F, and LED1 and LED2 blink
+  together over 110 °F (section 2.9).
 
 ### 2.2 Architecture
 
@@ -76,8 +79,9 @@ flowchart LR
     SER --> USB["USB Serial"]
     BLE <--> APP["Android app"]
     ACQ & DSP & SER & BLE & INF -.->|sys_q heartbeats / faults| SUP["supervisor<br/>core 0, prio 2"]
-    SUP -->|out_q HLT/FLT| SER
+    SUP -->|out_q HLT/FLT/TEMP| SER
     SUP -->|ble_q IMU down/up| BLE
+    SUP -->|warning level| LEDS["LED1 / LED2<br/>(esp_timer)"]
 ```
 
 | Task | Core | Priority | Owns | Job |
@@ -87,7 +91,7 @@ flowchart LR
 | `inference` | 1 | 2 | TFLite Micro model | Runs the CNN every 0.5 s, decides detections, builds `evt` |
 | `serial_out` | 0 | 3 | Serial (USB) | Turns queue items into one text line each |
 | `ble_link` | 0 | 3 | BLE | Advertising, connection handling, JSON formatting, time sync |
-| `supervisor` | 0 | 2 | — | Heartbeat watchdog, health reporting, fault handling |
+| `supervisor` | 0 | 2 | LED1, LED2 | Heartbeat watchdog, health reporting, fault handling, IMU temperature warning |
 
 | Queue | Producer → consumer | Length | Contents |
 |---|---|---|---|
@@ -107,6 +111,7 @@ flowchart LR
 | `types.h` | Queue item structs, event classes, fault codes, shared context |
 | `model_data.h` | The trained CNN, its class names and boot self-test windows (written by `train.py`) |
 | `imu_acq.cpp`, `dsp.cpp`, `inference.cpp`, `serial_out.cpp`, `ble_link.cpp`, `supervisor.cpp` | One file per task |
+| `status_led.cpp` | LED1 / LED2 blink timer for the temperature warning (no task of its own; empty on a board without LEDs) |
 
 ### 2.3 Data path
 
@@ -207,6 +212,7 @@ name the columns. The CNN record GUI reads this stream.
 | `PROB` | 2/s | Model probabilities for pothole, speed bump and none, and inference time |
 | `DET` | per detection | Sample number, class, confidence |
 | `HLT` | 1/s | Health counters: samples, queue drops, data-ready timeouts, BLE sent/failed, Serial drops, IMU recoveries, inferences, skipped hops, inference time |
+| `TEMP` | 1/s, right after `HLT` | IMU temperature in °C and °F, and the warning level: 0, 1 (over 100 °F) or 2 (over 110 °F) |
 | `FLT` | 1/s while faulted | Fault code and name |
 | `BLE` | per link change | advertising, connected, disconnected, MTU, subscribed, time sync |
 
@@ -241,8 +247,9 @@ second, collects heartbeats, and prints an `HLT` line.
 `road_quality_fw` is a copy of `firmware-bench`. Every `.cpp` and `.h` file except `config.h` and
 `board_pins.h` is byte for byte the same (their headers still say `-bench` on purpose), and the
 sketch's code is the same. Only the board differs: `board_pins.h` (PCB pins, the same GPIOs as the
-bench), `FW_VERSION` in `config.h` (`0.3.0-pcb` vs `0.2.0-bench`), and the build settings. So any
-difference seen on the PCB points to hardware, not code.
+bench, plus LED1 / LED2, which the DevKit does not have), `FW_VERSION` in `config.h` (`0.3.1-pcb`
+vs `0.2.1-bench`), and the build settings. So any difference seen on the PCB points to hardware,
+not code.
 
 To keep them in step:
 
@@ -268,6 +275,35 @@ To keep them in step:
   ```powershell
   Copy-Item firmware\firmware-bench\model_data.h firmware\road_quality_fw\model_data.h
   ```
+
+### 2.9 IMU temperature warning (LED1 / LED2)
+
+The IMU has its own temperature sensor, and `imu_acq` already reads it in every sample's SPI
+burst, so the warning adds no bus traffic. It measures the chip itself, not the air: the board's
+own heat adds a few degrees. The LSM6DSO32X is rated up to 85 °C (185 °F).
+
+| IMU reading | Level | LEDs |
+|---|---|---|
+| 100 °F or below | 0 | Both off |
+| Over 100 °F | 1 | LED1 blinks at 5 Hz (100 ms on, 100 ms off) |
+| Over 110 °F | 2 | LED1 and LED2 blink together at 5 Hz |
+
+- **Clearing.** A level goes up as soon as the reading crosses its threshold, and comes back down
+  only 2 °F below it (under 108 °F and 98 °F), so the LEDs do not flicker while the reading sits
+  at a threshold.
+- **How it runs.** `imu_acq` sends the newest temperature in its 1 Hz heartbeat. Each second the
+  `supervisor` applies the rule above, sets the LEDs, and prints a `TEMP` line right after `HLT`.
+  A periodic `esp_timer` on core 0 (`status_led.cpp`) blinks the LEDs, so core 1 sampling is never
+  delayed.
+- **While the IMU is down or in the safe state** there is no new reading: the LEDs hold their last
+  level and no `TEMP` lines go out.
+- **A warning only.** No fault code, and sampling, inference and BLE carry on. The app is not told
+  (that would need a contract change).
+- **Settings** are in `config.h`: `TEMP_WARN_F`, `TEMP_CRIT_F`, `TEMP_HYST_F` and
+  `LED_BLINK_HALF_MS`. `BOOT` and `CFG` print the thresholds and `leds=1` when the build drives
+  the LEDs. If the LEDs light the wrong way round, set `LED_ACTIVE_HIGH` in `board_pins.h` to 0.
+- **On the DevKit bench** there are no LED1 / LED2. `board_pins.h` defines no LED pins there, so
+  `status_led.cpp` compiles to nothing (`leds=0`) and the warning shows only in `TEMP` lines.
 
 ---
 
@@ -395,6 +431,16 @@ module was adapted from it.
   tests, including 10 minutes under load with the app connected.
 - **v0.3.0-pcb on the PCB:** NOT TESTED. Tests PCB-1 (build) to PCB-6 (reset and USB replug) check
   that it behaves on the PCB exactly as on the bench.
+- **IMU temperature warning (v0.3.1-pcb, 0.2.1-bench):** NOT TESTED.
+
+  | Test | Pass when | Status |
+  |---|---|---|
+  | TMP-1 Build | Both sketches compile with no new warnings | NOT TESTED |
+  | TMP-2 Room temperature | A `TEMP` line every second right after `HLT`, level 0, LEDs off; `BOOT`/`CFG` show `temp_warn_f=100.0,temp_crit_f=110.0,temp_hyst_f=2.0,leds=1`. Write down how far `temp_f` is from a thermometer next to the board: the chip runs warmer than the air, and its sensor is not calibrated for absolute accuracy | NOT TESTED |
+  | TMP-3 Level 1 | With `TEMP_WARN_F` set about 3 °F above the room reading, a fingertip on the IMU makes LED1 blink at 5 Hz and `TEMP` show level 1. It stops once the reading is 2 °F under the threshold | NOT TESTED |
+  | TMP-4 Level 2 | With `TEMP_CRIT_F` lowered the same way, LED1 and LED2 blink together, level 2. Put both values back afterwards | NOT TESTED |
+  | TMP-5 No side effects | `HLT` looks as before (`sample_q_drops` 0, `inf_skips` unchanged), and the record GUI counts no malformed lines | NOT TESTED |
+  | TMP-6 Bench | On the DevKit, `TEMP` lines appear, `leds=0`, and nothing drives GPIO15 or GPIO16 | NOT TESTED |
 
 ---
 

@@ -1,9 +1,13 @@
 /*
  * File:        types.h
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-25
- * Version:     0.2.0-bench
- * Change:      0.2.0-bench (ble-event-link-handoff.md, request H; owner,
+ * Date:        2026-12-04
+ * Version:     0.2.1-bench
+ * Change:      0.2.1-bench (IMU temperature warning; owner approved the plan,
+ *              2026-12-04): temp_level_t; OUT_TEMP and its payload out_temp_t
+ *              (one TEMP line per second); imu_temp_c and temp_ok in sys_msg_t,
+ *              filled by imu_acq.
+ *              0.2.0-bench (ble-event-link-handoff.md, request H; owner,
  *              2026-11-25): every DET also becomes a contract evt message. Back
  *              from f3f5e43 (tag pre-manual-overhaul), slimmer: evt_class_t,
  *              evt_t (only the fields the BLE message needs: no Serial EVT line
@@ -138,7 +142,17 @@ typedef enum : uint8_t {
   OUT_BLE,              // BLE link line, on each link change
   OUT_PROB,             // Inference result, about 2 per second (request F)
   OUT_DET,              // Detection (request F)
+  OUT_TEMP,             // IMU temperature and warning level, once per second
 } out_tag_t;
+
+// IMU temperature warning level, shown on LED1 / LED2 (status_led.cpp) and in
+// the TEMP line. Steps up above TEMP_WARN_F / TEMP_CRIT_F and back down only
+// TEMP_HYST_F below them (supervisor.cpp, temp_level_next()).
+typedef enum : uint8_t {
+  TEMP_OK   = 0,        // LEDs off
+  TEMP_WARN = 1,        // Over TEMP_WARN_F: LED1 blinks
+  TEMP_CRIT = 2,        // Over TEMP_CRIT_F: LED1 and LED2 blink together
+} temp_level_t;
 
 // Classes in a PROB line: POTHOLE, SPEED_BUMP, NONE (O4). inference.cpp checks
 // that model_data.h has exactly this many.
@@ -193,6 +207,15 @@ typedef struct {
   fault_code_t code;
 } out_flt_t;
 
+// Payload of a TEMP line: the IMU die temperature (not the air around it) and
+// the warning level the supervisor set from it.
+typedef struct {
+  uint32_t     t_ms;    // Time since boot, ms (the same as the HLT line before it)
+  float        temp_c;  // IMU temperature, C
+  float        temp_f;  // The same in F, which the thresholds use
+  temp_level_t level;
+} out_temp_t;
+
 // Item type of out_q (dsp, ble_link, supervisor -> serial_out).
 typedef struct {
   out_tag_t tag;            // Says which union member is valid
@@ -204,6 +227,7 @@ typedef struct {
     link_t    link;
     out_prob_t prob;
     out_det_t  det;
+    out_temp_t temp;
   };
 } out_msg_t;
 
@@ -271,6 +295,9 @@ typedef struct {
   uint32_t     inf_skips;       // inference
   uint32_t     lat_last_us;     // inference
   uint32_t     lat_max_us;      // inference
+  float        imu_temp_c;      // imu_acq: IMU temperature of the newest data-ready sample, C
+  bool         temp_ok;         // imu_acq: imu_temp_c is from a sample since the last
+                                // (re)init. false while the IMU is down
 } sys_msg_t;
 
 // Queue and task handles, filled once in setup() and read-only afterwards.

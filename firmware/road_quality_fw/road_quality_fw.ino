@@ -1,9 +1,16 @@
 /*
  * File:        road_quality_fw.ino
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-25
- * Version:     0.3.0-pcb
- * Change:      0.3.0-pcb (pcb-port handoff, request I; owner, 2026-11-25):
+ * Date:        2026-12-04
+ * Version:     0.3.1-pcb
+ * Change:      0.3.1-pcb (IMU temperature warning; owner approved the plan,
+ *              2026-12-04): over 100 F (IMU die temperature) LED1 blinks at
+ *              5 Hz, over 110 F LED1 and LED2 blink together; a level clears
+ *              2 F below its threshold. A TEMP line goes to Serial once a
+ *              second. The same code is in firmware-bench 0.2.1-bench, where
+ *              the LED part compiles out (the DevKit has no LED1 / LED2). No
+ *              change to this file's code: the supervisor starts the LEDs.
+ *              0.3.0-pcb (pcb-port handoff, request I; owner, 2026-11-25):
  *              road_quality_fw is now the PCB build of firmware-bench
  *              0.2.0-bench (commit 88d2d1e). Its code replaces the 0.2.0-draft
  *              threshold firmware: every .cpp/.h file except config.h and
@@ -72,6 +79,9 @@
  *              detects a pothole or speed bump. Each DET also goes to the app
  *              as a BLE evt message.
  *
+ *              LED1 and LED2 warn when the IMU runs hot: LED1 blinks over
+ *              TEMP_WARN_F (100 F), both blink over TEMP_CRIT_F (110 F).
+ *
  *              The axis mapping (dsp.cpp, map_axes()) is still the bench's
  *              until the car mounting is final.
  *
@@ -104,8 +114,8 @@
  *              boot messages and configASSERT output cannot be seen on the
  *              PCB: a boot-time assert shows only as a reboot loop.
  *
- *              Trips upload with fw_version 0.3.0-pcb, so they can be told
- *              apart from bench trips (-bench versions).
+ *              Trips upload with fw_version 0.3.1-pcb (earlier: 0.3.0-pcb), so
+ *              they can be told apart from bench trips (-bench versions).
  */
 
 // ============================================================================

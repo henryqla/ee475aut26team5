@@ -1,9 +1,19 @@
 /*
  * File:        firmware-bench.ino
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-24
- * Version:     0.1.5-bench
- * Change:      0.1.5-bench (training-live-inference-handoff.md, request F):
+ * Date:        2026-12-04
+ * Version:     0.2.1-bench
+ * Change:      0.2.1-bench (IMU temperature warning; owner approved the plan,
+ *              2026-12-04): a TEMP line (IMU die temperature and warning level)
+ *              goes to Serial once a second. The level steps up over 100 F and
+ *              110 F and clears 2 F below. road_quality_fw 0.3.1-pcb shows it
+ *              on LED1 / LED2; the DevKit has neither, so here the LED code
+ *              compiles out. No change to this file's code: the supervisor
+ *              starts the LEDs.
+ *              0.2.0-bench (ble-event-link-handoff.md, request H): every DET
+ *              also goes to the app as a BLE evt message (no change to this
+ *              file's code).
+ *              0.1.5-bench (training-live-inference-handoff.md, request F):
  *              live inference. setup() starts the inference task first
  *              (inference_start(): static stack, core 1, below imu_acq and
  *              dsp) and waits while it loads model_data.h and runs the boot
@@ -74,9 +84,9 @@
  *              The "UART" connector is optional: plug it in too to see ROM boot
  *              messages and configASSERT output when chasing a reboot loop.
  *
- *              Bench trips upload as REAL with fw_version 0.1.5-bench (earlier:
- *              0.1.4-bench, 0.1.3-bench, 0.1.2-bench, 0.1.1-bench, 0.1.0-bench); Ben deletes
- *              them by that version.
+ *              Bench trips upload as REAL with fw_version 0.2.1-bench (earlier:
+ *              0.2.0-bench, 0.1.5-bench, 0.1.4-bench, 0.1.3-bench, 0.1.2-bench,
+ *              0.1.1-bench, 0.1.0-bench); Ben deletes them by that version.
  */
 
 // ============================================================================

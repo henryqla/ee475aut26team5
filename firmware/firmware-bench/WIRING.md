@@ -2,9 +2,11 @@
 
 - File: `WIRING.md`
 - Authors: Henry (owner); written with Claude
-- Date: 2026-11-23
-- Version: 0.3
-- Change: 0.3 (`0.1.4-bench`, manual-recording-overhaul-handoff.md, request A): the board
+- Date: 2026-12-04
+- Version: 0.4
+- Change: 0.4 (`0.2.1-bench`, IMU temperature warning): a `TEMP` line follows every `HLT`. The
+  DevKit has no LED1 / LED2, so the LED warning exists only on the PCB (`road_quality_fw`).
+  0.3 (`0.1.4-bench`, manual-recording-overhaul-handoff.md, request A): the board
   detects nothing and streams every sample as an `L` line, so the gesture and `EVT` checks
   are gone and the expected output describes `L` lines.
   2026-11-23: the board is turned so the Y arrow points to the nose (pitch = `gx`,
@@ -71,6 +73,7 @@ better way to watch them.
 | Continuously | About 416 `L` lines/s: `L,n,t_us,ax,ay,az,gx,gy,gz,z_hp,roll,pitch,ok`. `n` goes up by exactly 1 each line. Flat and still: `az` about 1.00, `ax` and `ay` about 0, gyro within a few dps of 0, `z_hp`, `roll` and `pitch` about 0 |
 | First 2 s after boot | `ok` is 0 (settle time: the gyro bias is being measured), then 1 |
 | Every second | One `HLT` line: `samples` rises by about 416 and every drop count is 0. `serial_drops` can be nonzero only from time the monitor was closed |
+| Every second | One `TEMP,t_ms,temp_c,temp_f,level` line right after `HLT`: the IMU chip's temperature, a few degrees above the room, and level 0 (1 over 100 °F, 2 over 110 °F). `BOOT` and `CFG` show `leds=0`: nothing on the DevKit blinks |
 | Every 5 s | One `CFG,fw=...` line: the `BOOT` settings again, so a program that connected after `BOOT` went by still gets them |
 | Every 10 s | One `#LPERF` comment line: L lines handled, their average and longest write time, and the lowest free heap |
 | Every second | One `SEG` line: `n` is 416 or 417, and `synced` is 0 until a phone writes TIME. The first `SEG` after boot is partial |
