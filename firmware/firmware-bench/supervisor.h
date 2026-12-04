@@ -23,7 +23,8 @@
 
 /**
  * supervisor task entry (core 0, lowest of our priorities). Once per second:
- * drains sys_q, checks heartbeats, and sends HLT to out_q. While the IMU is
+ * drains sys_q, checks heartbeats, and sends HLT to out_q, then TEMP with the
+ * IMU temperature warning level, which it also sets on LED1 / LED2. While the IMU is
  * down (F1/F2, recoverable) it sends FLT and an IMU-down notice instead, and
  * one IMU-up notice when it returns. Sole caller of the latched safe state
  * (F3/F4); after that it sends FLT and IMU-down once per second until reset.

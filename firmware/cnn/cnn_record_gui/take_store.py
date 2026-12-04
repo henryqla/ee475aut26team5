@@ -1,9 +1,15 @@
 """
 File:        take_store.py
 Authors:     Henry (owner); first draft written with Claude
-Date:        2026-11-23
-Version:     0.3.0
-Change:      0.3.0 (manual-recording-overhaul-handoff.md, request B): files
+Date:        2026-12-03
+Version:     0.4.0
+Change:      0.4.0 (session dropdown, owner 2026-12-03): session_summaries()
+             lists every session with its clip count and when its newest clip
+             was written, newest first, for the Record panel's session
+             dropdown. find_session() finds an existing session whatever the
+             case of the name (Windows folder names ignore case), so a new
+             session never lands in an old folder. Nothing on disk changes.
+             0.3.0 (manual-recording-overhaul-handoff.md, request B): files
              are clips (clip_file.py builds their text). Removed with the
              snapshots, the cutter and the drive log: save_take(), src_keys(),
              RULE_FIELDS and the manual/, weak/ and background/ subfolders
@@ -46,6 +52,7 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -190,6 +197,15 @@ def load_take(path: Path) -> tuple:
 # ============================================================================
 
 
+@dataclass
+class SessionSummary:
+    """One session folder, for the session dropdown."""
+    name: str            # Folder name
+    clips: int           # <LABEL>-<n>.csv files in it (not those in _deleted)
+    last_time: float     # When its newest clip was written (epoch s); the
+                         # folder's own time if it holds no clips
+
+
 class TakeStore:
     """Creates, lists, relabels and deletes clip files under one data folder."""
 
@@ -234,6 +250,32 @@ class TakeStore:
             return []
         return sorted(p.name for p in self.data_dir.iterdir()
                       if p.is_dir() and _SESSION_RE.match(p.name))
+
+    def session_summaries(self) -> list:
+        """
+        Every session folder with its clip count and the time of its newest
+        clip (the file time, which relabel keeps). Reads file names and
+        times only, never the files.
+        @return SessionSummary list, most recently used first (ties by name).
+        """
+        out = []
+        for name in self.sessions():
+            try:
+                takes = self.list_takes(name)          # Oldest first
+                newest = takes[-1] if takes else self.data_dir / name
+                out.append(SessionSummary(name, len(takes), newest.stat().st_mtime))
+            except (OSError, ValueError):
+                continue   # Removed or unreadable since the scan: left out
+        return sorted(out, key=lambda s: (-s.last_time, s.name))
+
+    def find_session(self, name: str) -> Optional[str]:
+        """
+        @param name  A session name.
+        @return The existing session folder with this name in any case
+                (Windows folder names ignore case), or None.
+        """
+        low = (name or "").lower()
+        return next((s for s in self.sessions() if s.lower() == low), None)
 
     def list_takes(self, session: str) -> list:
         """

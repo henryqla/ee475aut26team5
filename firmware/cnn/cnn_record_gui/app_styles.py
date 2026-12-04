@@ -1,9 +1,12 @@
 """
 File:        app_styles.py
 Authors:     Henry (owner); first draft written with Claude
-Date:        2026-11-24
-Version:     0.2.2
-Change:      0.2.2 (training-live-inference-handoff.md, request G): styles
+Date:        2026-12-03
+Version:     0.2.3
+Change:      0.2.3 (session dropdown, owner 2026-12-03): a note can take the
+             warn, ok or error color (the session dropdown's "last used on an
+             earlier day" note and the New session dialog's name check).
+             0.2.2 (training-live-inference-handoff.md, request G): styles
              for the Live Inference tab's probability bars (Jake's bar: dark
              trough, rounded chunk), whose chunk color follows the state like
              the card. New tokens PROB_TROUGH and PROB_BAR_HEIGHT. Tabs are
@@ -395,6 +398,16 @@ QLabel[role="note"] {
     font-size: ${NOTE_FONT_SIZE}px;
     font-style: italic;
     color: $TEXT_SECONDARY;
+}
+/* Session dropdown's note (old session) and the New session name check */
+QLabel[role="note"][state="warn"] {
+    color: $ACCENT_WARN;
+}
+QLabel[role="note"][state="ok"] {
+    color: $ACCENT_OK;
+}
+QLabel[role="note"][state="error"] {
+    color: $ACCENT_ERROR;
 }
 QLabel[role="strip"] {
     font-size: ${STRIP_FONT_SIZE}px;

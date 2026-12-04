@@ -1,9 +1,15 @@
 /*
  * File:        serial_out.cpp
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-24
- * Version:     0.1.5-bench
- * Change:      0.1.5-bench (training-live-inference-handoff.md, request F):
+ * Date:        2026-12-04
+ * Version:     0.2.1-bench
+ * Change:      0.2.1-bench (IMU temperature warning; owner approved the plan,
+ *              2026-12-04): TEMP line (t_ms, temp_c, temp_f, level) once per
+ *              second after HLT, and its #TEMP header; BOOT and CFG add
+ *              temp_warn_f, temp_crit_f, temp_hyst_f and leds (1 if this build
+ *              drives LED1 / LED2). HLT is unchanged: the record GUI rejects an
+ *              HLT line with a non-integer field and ignores unknown tags.
+ *              0.1.5-bench (training-live-inference-handoff.md, request F):
  *              PROB and DET lines; a SELFTEST line right after BOOT; BOOT and
  *              CFG add the model fields (model, classes, window, hop,
  *              det_conf, det_lockout_ms, arena, arena_used, selftest,
@@ -53,6 +59,7 @@
 #include "types.h"
 #include "dsp.h"         // dsp_axis_map() for BOOT
 #include "inference.h"   // Model facts for BOOT / CFG, class names for DET
+#include "status_led.h"  // STATUS_LED_PRESENT for BOOT / CFG
 #include "serial_out.h"
 #include "supervisor.h"
 
@@ -60,7 +67,7 @@
 // Macros
 // ============================================================================
 
-#define LINE_MAX_CHARS  640  // Longest line (BOOT / CFG) is ~430 characters; up to
+#define LINE_MAX_CHARS  640  // Longest line (BOOT / CFG) is ~490 characters; up to
                              // 638 print whole
 
 // Every setting in use, as key=value fields: BOOT's fields after its tag, and
@@ -68,13 +75,15 @@
 // bias_max is the axis mapping, itself three fields (vert=..,roll=..,pitch=..).
 // The model fields (request F) come from inference_boot(): classes are
 // '|'-separated because commas separate the fields; inf is "ok", or the model
-// fault (F5-F8) that stopped inference.
+// fault (F5-F8) that stopped inference. The temperature warning fields come
+// last: its thresholds in F, and leds=1 if this build drives LED1 / LED2.
 #define SETTINGS_FMT   "fw=%s,odr=%d,acc_fs=%d,gyr_fs=%d,hpf_hz=%.2f,settle_ms=%d,"            \
                        "bias_max=%.1f,%s,l_dec=%d,tx_buf=%d,out_q=%d,perf_ms=%d,"              \
                        "imu_retry_ms=%d,imu_good_reads=%d,seg_ms=%d,cfg_ms=%d,ble=%s,"         \
                        "model=%s,classes=%s,window=%" PRIu32 ",hop=%" PRIu32 ","               \
                        "det_conf=%.2f,det_lockout_ms=%d,arena=%d,arena_used=%" PRIu32 ","      \
-                       "selftest=%s,selftest_diff=%.6f,inf=%s"
+                       "selftest=%s,selftest_diff=%.6f,inf=%s,"                                \
+                       "temp_warn_f=%.1f,temp_crit_f=%.1f,temp_hyst_f=%.1f,leds=%d"
 #define SETTINGS_ARGS  FW_VERSION, IMU_ODR_HZ, ACCEL_FS_G, GYRO_FS_DPS, HPF_CUTOFF_HZ,         \
                        SETTLE_MS, GYRO_BIAS_MAX_DPS, dsp_axis_map(), L_DECIMALS,               \
                        SERIAL_TX_BUF_BYTES, OUT_Q_LEN, PERF_PERIOD_MS, IMU_RETRY_MS,           \
@@ -82,7 +91,8 @@
                        inference_boot()->model_version, inference_boot()->classes,             \
                        inference_boot()->window, inference_boot()->hop, DET_CONF,              \
                        DET_LOCKOUT_MS, TENSOR_ARENA_BYTES, inference_boot()->arena_used,       \
-                       selftest_text(), inference_boot()->selftest_diff, inf_state_text()
+                       selftest_text(), inference_boot()->selftest_diff, inf_state_text(),     \
+                       TEMP_WARN_F, TEMP_CRIT_F, TEMP_HYST_F, STATUS_LED_PRESENT
 
 // Serial must be native USB in Hardware CDC mode (decided): on the bench
 // DevKit that is the "USB" connector. With other settings Serial becomes UART0
@@ -271,6 +281,7 @@ static void print_boot(void) {
              "inf_skips,lat_last_us,lat_max_us");
   write_line("#PROB,n,p_pothole,p_bump,p_none,lat_us");
   write_line("#DET,n,class,conf");
+  write_line("#TEMP,t_ms,temp_c,temp_f,level");
   write_line("#SELFTEST,result,max_diff");
   write_line("#FLT,code,name");
   write_line("#BLE,what,value");
@@ -337,6 +348,11 @@ static bool print_msg(const out_msg_t *m) {
     case OUT_DET:
       return write_line("DET,%" PRIu32 ",%s,%.4f", m->det.n,
                         inference_class_name(m->det.cls), m->det.conf);
+    case OUT_TEMP:
+      // IMU temperature at 2 decimals; level 0 (ok), 1 (over temp_warn_f) or 2
+      // (over temp_crit_f).
+      return write_line("TEMP,%" PRIu32 ",%.2f,%.2f,%u", m->temp.t_ms, m->temp.temp_c,
+                        m->temp.temp_f, (unsigned)m->temp.level);
     case OUT_FLT:
       return write_line("FLT,F%u,%s", (unsigned)m->flt.code, fault_name(m->flt.code));
     case OUT_BLE:

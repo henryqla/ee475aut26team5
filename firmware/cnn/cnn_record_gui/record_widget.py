@@ -1,9 +1,17 @@
 """
 File:        record_widget.py
 Authors:     Henry (owner); first draft written with Claude
-Date:        2026-11-24
-Version:     0.4.1
-Change:      0.4.1 (training-live-inference-handoff.md, request G): the
+Date:        2026-12-03
+Version:     0.5.0
+Change:      0.5.0 (session dropdown, owner 2026-12-03): the Session text box
+             is replaced by a dropdown (session_picker.py) listing the
+             sessions on disk, most recently used first, with
+             "+ New session…" at the top. Choosing a session has the same
+             effects as pressing Enter in the old box. At startup the GUI uses
+             the remembered session, else the most recently used one on disk,
+             else <today>_bench (record_core.startup_session). The dropdown is
+             locked while a clip or a long NONE records, as the box was.
+             0.4.1 (training-live-inference-handoff.md, request G): the
              reader thread is shared with the Live Inference tab
              (handler_started, emitted with each new SerialHandler), and the
              record keys work only on the Record tab (set_keys_enabled, P7).
@@ -59,16 +67,17 @@ from typing import Optional
 from PyQt5.QtCore import QSettings, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QGroupBox,
-                             QHBoxLayout, QLabel, QLineEdit, QPushButton, QShortcut,
-                             QVBoxLayout, QWidget)
+                             QHBoxLayout, QLabel, QPushButton, QShortcut, QVBoxLayout,
+                             QWidget)
 
 import cnn_config as cfg
 from app_styles import AppStyles, set_flag, set_role, set_state
 from clip_recorder import ENDED_CLOSED, ENDED_TIMEOUT, Clip, ClipRecorder
 from elided_label import ElidedLabel
 from live_plot import LivePlot
-from record_core import RecordController
+from record_core import RecordController, startup_session
 from serial_handler import SerialHandler, list_ports
+from session_picker import SessionPicker
 from snapshot_protocol import BootLine, SampleLine
 from sounds import Sounds
 from status_card import ARMED, IDLE, OK, WARN, StatusCard
@@ -201,12 +210,12 @@ class RecordWidget(QGroupBox):
         grid.addLayout(conn_row, 2, 0, 1, 3)
         grid.addWidget(self.strip, 3, 0, 1, 3)
 
-        # Row 4: session
+        # Rows 4-5: session dropdown, and its note under it (hidden when empty)
         grid.addWidget(QLabel("Session"), 4, 0)
-        self.session_edit = QLineEdit(self.settings.value(
-            "session", datetime.date.today().isoformat() + "_bench"))
-        self.session_edit.editingFinished.connect(self._apply_session)
-        grid.addWidget(self.session_edit, 4, 1, 1, 2)
+        self.session_picker = SessionPicker(store)
+        self.session_picker.session_chosen.connect(self._set_session)
+        grid.addWidget(self.session_picker, 4, 1, 1, 2)
+        grid.addWidget(self.session_picker.note, 5, 1, 1, 2)
 
         # Record keys: P / B / N, then L and delete. NoFocus, so a click
         # leaves the keyboard keys working and Space never repeats a press.
@@ -304,7 +313,8 @@ class RecordWidget(QGroupBox):
         self.timer.start(_TICK_MS)
 
         self._refresh_ports()
-        self._apply_session()
+        self._set_session(startup_session(store, str(self.settings.value("session", "") or ""),
+                                          store.session_summaries(), datetime.date.today()))
         self._set_conn(IDLE, "Not connected")
         self._show_strip()
         self._refresh()
@@ -370,7 +380,7 @@ class RecordWidget(QGroupBox):
         if not self._connected:
             return "Connect a board (or the simulated device) before recording"
         if not self.ctrl.session:
-            return "Enter a valid session name before recording"
+            return "Choose a session before recording"
         return ""
 
     def _refresh(self) -> None:
@@ -390,7 +400,7 @@ class RecordWidget(QGroupBox):
         self.long_button.setEnabled(rec.long_active or (not reason and not rec.recording))
         set_flag(self.long_button, "armed", rec.long_active)
         self.delete_button.setEnabled(self.ctrl.last_saved is not None)
-        self.session_edit.setEnabled(not rec.busy)   # Fixed while a recording uses it
+        self.session_picker.setEnabled(not rec.busy)   # Fixed while a recording uses it
         running = self.handler is not None and self.handler.isRunning()
         self.sim_panel.setEnabled(running and self.handler.simulated)
 
@@ -420,8 +430,10 @@ class RecordWidget(QGroupBox):
 
     def refresh_counts(self) -> None:
         """Recounts the session's clips from disk for the top bar (also called
-        by the main window once its top bar is connected)."""
+        by the main window once its top bar is connected), and the clip counts
+        in the session dropdown."""
         self.counts_changed.emit(self.ctrl.session_counts().text(self.ctrl.session))
+        self.session_picker.reload()
 
     # ----------------------------------------------------------- user actions
 
@@ -495,17 +507,22 @@ class RecordWidget(QGroupBox):
         self.port_combo.setEnabled(not on)
         self.sim_panel.setVisible(on)
 
-    def _apply_session(self) -> None:
-        """Takes the session name from the text box if it is valid."""
-        # Leave the text box, so P / B / N record instead of typing here.
-        self.session_edit.clearFocus()
-        name = self.session_edit.text().strip()
+    def _set_session(self, name: str) -> None:
+        """
+        Switches to a session chosen or created in the dropdown (or the
+        startup one). Clips are listed and counted from it, and new clips go
+        into it; its folder is made by the first clip.
+        @param name  The session's name.
+        """
         try:
             self.store.validate_session(name)
+            if self.recorder.busy and name != self.ctrl.session:
+                raise ValueError("The session can't change while a clip or a long NONE records")
         except ValueError as exc:
             self._on_error(str(exc))
-            self.session_edit.setText(self.ctrl.session)  # Back to the last good one
+            self.session_picker.set_current(self.ctrl.session)  # Back to the one in use
             return
+        self.session_picker.current = name  # Before refresh_counts() redraws the dropdown
         if name != self.ctrl.session:
             self.ctrl.session = name
             self.ctrl.last_saved = None     # Backspace never reaches into another session
@@ -513,8 +530,10 @@ class RecordWidget(QGroupBox):
             _LOG.info("Session: %s", name)
             self.session_changed.emit(name)
             self.card.clear_recent()
-            self.refresh_counts()
+            self.refresh_counts()           # Also redraws the dropdown
             self._refresh()
+        else:
+            self.session_picker.reload()
 
     def _press(self, label: str) -> None:
         """

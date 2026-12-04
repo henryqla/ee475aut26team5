@@ -1,9 +1,16 @@
 /*
  * File:        imu_acq.cpp
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-16
- * Version:     0.1.1-bench
- * Change:      IMU recovery. F1 and F2 no longer stop this task for good: it
+ * Date:        2026-12-04
+ * Version:     0.2.1-bench
+ * Change:      0.2.1-bench (IMU temperature warning; owner approved the plan,
+ *              2026-12-04): keeps the IMU temperature that getEvent() already
+ *              reads in every sample's burst (no extra SPI traffic) and sends
+ *              the newest data-ready sample's value in the heartbeat, with
+ *              temp_ok. temp_ok goes false when the IMU goes down and true
+ *              again with the first data-ready sample after it is back. The
+ *              supervisor turns it into the warning level.
+ *              0.1.1-bench: IMU recovery. F1 and F2 no longer stop this task for good: it
  *              reports SYS_IMU_DOWN, retries every IMU_RETRY_MS (heartbeats
  *              keep going), and once WHO_AM_I reads right IMU_RECOVER_GOOD_READS
  *              times in a row, re-runs the full init (a power-cycled chip comes
@@ -100,6 +107,8 @@ typedef struct {
   uint32_t sample_q_drops;
   uint32_t drdy_timeouts;
   uint32_t recoveries;      // Times the IMU came back after F1/F2
+  float    temp_c;          // IMU temperature of the newest data-ready sample, C
+  bool     temp_ok;         // temp_c is from a sample since the last (re)init
 } imu_stats_t;
 
 // ============================================================================
@@ -108,7 +117,7 @@ typedef struct {
 
 static void imu_int1_isr(void);  // IRAM_ATTR goes on the definition only
 static bool imu_init(void);
-static void imu_read(imu_sample_t *s);
+static void imu_read(imu_sample_t *s, float *temp_c);
 static void imu_start(imu_sample_t *s);
 static void send_heartbeat(const app_ctx_t *ctx, const imu_stats_t *st);
 static void imu_recover(const app_ctx_t *ctx, fault_code_t code, imu_stats_t *st,
@@ -170,12 +179,16 @@ static bool imu_init(void) {
 /**
  * Reads one sample and converts it to g and dps. getEvent() does one 14-byte
  * burst (temp, gyro, accel) plus two 1-byte reads of the range registers.
- * @param s  Filled with ax..gz. n and t_us are left for the caller.
+ * @param s       Filled with ax..gz. n and t_us are left for the caller.
+ * @param temp_c  Receives the IMU temperature from the same burst, C. The
+ *                library converts it for the LSM6DSO32 family (256 LSB/C,
+ *                0 = 25 C).
  * @return None.
  */
-static void imu_read(imu_sample_t *s) {
+static void imu_read(imu_sample_t *s, float *temp_c) {
   sensors_event_t accel, gyro, temp;
   s_imu.getEvent(&accel, &gyro, &temp);
+  *temp_c = temp.temperature;
 
   // The library reports m/s^2 and rad/s, computed from g and dps with these
   // same constants, so this undoes its conversion.
@@ -191,13 +204,15 @@ static void imu_read(imu_sample_t *s) {
  * Clears what piled up before sampling (re)starts. Data-ready has been latched
  * high since the ODR was set, so no rising edge would ever come; reading
  * clears it. Notifications are cleared first, so an edge that arrives after
- * the read is kept.
+ * the read is kept. Its temperature is not kept: right after init the sensor
+ * may not have converted one yet.
  * @param s  Scratch sample, overwritten.
  * @return None.
  */
 static void imu_start(imu_sample_t *s) {
   ulTaskNotifyTake(pdTRUE, 0);  // Drop stale INT1 notifications
-  imu_read(s);
+  float unused_c;
+  imu_read(s, &unused_c);
 }
 
 /**
@@ -213,6 +228,8 @@ static void send_heartbeat(const app_ctx_t *ctx, const imu_stats_t *st) {
   hb.drdy_timeouts = st->drdy_timeouts;
   hb.sample_q_drops = st->sample_q_drops;
   hb.imu_recoveries = st->recoveries;
+  hb.imu_temp_c = st->temp_c;
+  hb.temp_ok = st->temp_ok;
   sys_heartbeat(ctx->sys_q, &hb);
 }
 
@@ -227,12 +244,15 @@ static void send_heartbeat(const app_ctx_t *ctx, const imu_stats_t *st) {
  * WHO_AM_I), so who_am_i() is safe even after F1.
  * @param ctx   For sys_q.
  * @param code  FAULT_IMU_INIT (boot) or FAULT_IMU_LOST (runtime).
- * @param st    Counters: recoveries is incremented on return.
+ * @param st    Counters: recoveries is incremented on return; temp_ok is
+ *              cleared, so the heartbeats sent while down carry no temperature.
  * @param s     Scratch sample for imu_start().
  * @return Once the IMU is configured and sampling can resume.
  */
 static void imu_recover(const app_ctx_t *ctx, fault_code_t code, imu_stats_t *st,
                         imu_sample_t *s) {
+  st->temp_ok = false;  // Old reading: the supervisor holds its level until a new one
+
   sys_msg_t down = {};
   down.kind = SYS_IMU_DOWN;
   down.task = TASK_IMU_ACQ;
@@ -299,13 +319,17 @@ void imu_acq_task(void *param) {
     const uint32_t woke = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(DRDY_TIMEOUT_MS));
     const int64_t now_us = esp_timer_get_time();
 
-    imu_read(&s);
+    float temp_c;
+    imu_read(&s, &temp_c);
 
     if (woke > 0) {
       s.n = st.n++;
       s.epoch = epoch;
       s.t_us = now_us;
       last_good_us = now_us;
+      // Kept from data-ready samples only, like the samples themselves.
+      st.temp_c = temp_c;
+      st.temp_ok = true;
       if (xQueueSend(ctx->sample_q, &s, 0) != pdTRUE) {
         st.sample_q_drops++;  // dsp is behind. Drop and count, never wait
       }

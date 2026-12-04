@@ -1,9 +1,18 @@
 /*
  * File:        supervisor.cpp
  * Authors:     Henry (owner); first draft written with Claude
- * Date:        2026-11-25
- * Version:     0.2.0-bench
- * Change:      0.2.0-bench (ble-event-link-handoff.md, request H; owner
+ * Date:        2026-12-04
+ * Version:     0.2.1-bench
+ * Change:      0.2.1-bench (IMU temperature warning; owner approved the plan,
+ *              2026-12-04): starts LED1 / LED2 (status_led_init()) before its
+ *              loop. Each second the HLT line goes out, it turns imu_acq's
+ *              temperature into a warning level (temp_level_next(): over
+ *              TEMP_WARN_F, over TEMP_CRIT_F, back down TEMP_HYST_F below
+ *              them), sets the LEDs to it, and sends a TEMP line right after
+ *              HLT. While the IMU is down or in the safe state there is no new
+ *              reading: no TEMP line, and the LEDs hold their last level. A
+ *              warning only: no fault code, nothing else changes.
+ *              0.2.0-bench (ble-event-link-handoff.md, request H; owner
  *              approved this file's edit, 2026-11-25): the inference task now
  *              also sends evt messages to ble_q and reports its drops in its
  *              heartbeat's ble_q_drops. HLT's ble_q_drops is now dsp's plus
@@ -35,7 +44,8 @@
  *              fault has stopped inference, HLT is followed by an FLT line
  *              with that fault (F5-F8) every second. Repeating them
  *              means a monitor opened late, or a phone that connects late,
- *              still sees the fault.
+ *              still sees the fault. Also owns the IMU temperature warning:
+ *              a TEMP line after each HLT, and the level LED1 / LED2 show.
  */
 
 // ============================================================================
@@ -45,6 +55,7 @@
 #include "esp_timer.h"
 #include "config.h"
 #include "types.h"
+#include "status_led.h"
 #include "supervisor.h"
 
 // ============================================================================
@@ -52,6 +63,7 @@
 // ============================================================================
 
 static void enter_safe_state(const app_ctx_t *ctx);
+static temp_level_t temp_level_next(temp_level_t prev, float temp_f);
 
 // ============================================================================
 // Implementations
@@ -87,6 +99,31 @@ static void enter_safe_state(const app_ctx_t *ctx) {
   vTaskSuspend(ctx->dsp_task);
 }
 
+/**
+ * The warning level for a new reading. Steps up as soon as the reading is over
+ * a threshold, and back down only once it is TEMP_HYST_F below it, so a reading
+ * that sits right at a threshold does not make the LEDs flicker. With 100 / 110
+ * F and 2 F: up above 100 and 110, down below 108 and 98.
+ * @param prev    The current level.
+ * @param temp_f  The new reading, F.
+ * @return The new level.
+ */
+static temp_level_t temp_level_next(temp_level_t prev, float temp_f) {
+  if (temp_f > TEMP_CRIT_F) {
+    return TEMP_CRIT;
+  }
+  if (prev == TEMP_CRIT && temp_f >= TEMP_CRIT_F - TEMP_HYST_F) {
+    return TEMP_CRIT;
+  }
+  if (temp_f > TEMP_WARN_F) {
+    return TEMP_WARN;
+  }
+  if (prev != TEMP_OK && temp_f >= TEMP_WARN_F - TEMP_HYST_F) {
+    return TEMP_WARN;
+  }
+  return TEMP_OK;
+}
+
 void supervisor_task(void *param) {
   const app_ctx_t *ctx = (const app_ctx_t *)param;
 
@@ -108,7 +145,12 @@ void supervisor_task(void *param) {
   uint32_t lat_last_us = 0;
   uint32_t lat_max_us = 0;
   fault_code_t model_fault = FAULT_NONE;  // F5-F8 from the inference heartbeat
-  uint32_t own_out_q_drops = 0;  // HLT / FLT lines this task could not queue
+  float imu_temp_c = 0.0f;      // From the imu_acq heartbeat
+  bool temp_ok = false;         // imu_temp_c is a reading since the last (re)init
+  temp_level_t temp_level = TEMP_OK;  // Level LED1 / LED2 show
+  uint32_t own_out_q_drops = 0;  // HLT / FLT / TEMP lines this task could not queue
+
+  status_led_init();  // LEDs off until the first reading
 
   // Every task gets a full HEARTBEAT_TIMEOUT_MS from now before it counts as
   // missing, which covers IMU and BLE init at boot.
@@ -145,6 +187,7 @@ void supervisor_task(void *param) {
         // Processed in order, so a down and an up in one drain end up "up".
         imu_down = m.fault;
         imu_up_pending = false;
+        temp_ok = false;  // The last reading is old: hold the level until a new one
         continue;
       }
       if (m.kind == SYS_IMU_UP) {
@@ -158,6 +201,8 @@ void supervisor_task(void *param) {
         sample_q_drops = m.sample_q_drops;
         drdy_timeouts = m.drdy_timeouts;
         imu_recoveries = m.imu_recoveries;
+        imu_temp_c = m.imu_temp_c;
+        temp_ok = m.temp_ok;
       } else if (m.task == TASK_DSP) {
         dsp_out_q_drops = m.out_q_drops;
         dsp_ble_q_drops = m.ble_q_drops;
@@ -233,6 +278,23 @@ void supervisor_task(void *param) {
     }
     if (xQueueSend(ctx->out_q, &out, 0) != pdTRUE) {
       own_out_q_drops++;
+    }
+    // IMU temperature warning, only with a reading taken since the IMU was last
+    // (re)initialized. While the IMU is down or in the safe state no new
+    // reading comes, so the LEDs keep their last level and no TEMP goes out.
+    if (out.tag == OUT_HLT && temp_ok) {
+      const float temp_f = imu_temp_c * 1.8f + 32.0f;
+      temp_level = temp_level_next(temp_level, temp_f);
+      status_led_set(temp_level);
+      out_msg_t tm = {};
+      tm.tag = OUT_TEMP;
+      tm.temp.t_ms = out.hlt.t_ms;
+      tm.temp.temp_c = imu_temp_c;
+      tm.temp.temp_f = temp_f;
+      tm.temp.level = temp_level;
+      if (xQueueSend(ctx->out_q, &tm, 0) != pdTRUE) {
+        own_out_q_drops++;
+      }
     }
     // A model fault stops inference only: streaming goes on, so HLT went out
     // above, and the fault follows it every second (owner, 2026-11-24).
