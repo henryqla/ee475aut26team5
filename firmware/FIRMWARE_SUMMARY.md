@@ -359,9 +359,10 @@ full firmware.
 
 - Configures the IMU at the project rate (416 Hz) over SPI at a slow 1 MHz clock, so a failure
   points to wiring rather than timing.
-- Prints one CSV line per second: acceleration (g), angular rate (dps), and temperature (°C).
-- Checks `WHO_AM_I` before every read and reads settings back after init. On failure it prints an
-  `ERR` line once per second with a hint at the likely cause: `0x00`/`0xFF` means no answer
+- Prints one labeled block per second: uptime, IMU temperature (°C), acceleration (g) with its
+  total `|a|` (about 1 g at rest), and angular rate (dps).
+- Checks `WHO_AM_I` before every read and reads settings back after init. On failure each block
+  holds an `ERR` line instead, with a hint at the likely cause: `0x00`/`0xFF` means no answer
   (check power, CS, MISO), any other value means corrupt data or the wrong part, and failed
   read-back means writes are not landing (check MOSI).
 - Uses the same pins, SPI setup, and `WHO_AM_I` approach as the main firmware, so a passing
