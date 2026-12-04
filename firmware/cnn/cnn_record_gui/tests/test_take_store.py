@@ -1,9 +1,12 @@
 """
 File:        test_take_store.py
 Authors:     Henry (owner); first draft written with Claude
-Date:        2026-11-23
-Version:     0.3.0
-Change:      0.3.0 (manual-recording-overhaul-handoff.md, request B): the
+Date:        2026-12-03
+Version:     0.4.0
+Change:      0.4.0 (session dropdown, owner 2026-12-03): session_summaries()
+             (counts, newest-clip time, order, what is left out) and
+             find_session() (case ignored).
+             0.3.0 (manual-recording-overhaul-handoff.md, request B): the
              snapshot take, missing-EVT, subfolder and src_key tests are
              removed with save_take(), the subfolders and src_keys(). The
              numbering, relabel, bad-input, file-name and temp-file tests are
@@ -133,6 +136,34 @@ class TestTakeStore(unittest.TestCase):
     def test_read_header_stops_at_data(self):
         path = self.store.write_take(S, "POTHOLE", "# a=1\n# label=POTHOLE\n1,2,3\n# x=y\n")
         self.assertEqual(read_header(path), {"a": "1", "label": "POTHOLE"})
+
+    def test_session_summaries(self):
+        root = Path(self.tmp.name)
+        old = [self.save(session="old_drive") for _ in range(3)]
+        self.store.delete(old[2])                          # _deleted clips don't count
+        (root / "old_drive" / ".long-1.partial").write_text("1,2\n", encoding="utf-8")
+        new = self.save(session="new_drive")
+        (root / "empty").mkdir()                           # No clips: the folder's time
+        (root / "_not_a_session").mkdir()                  # Not a valid session name
+        (root / "has space").mkdir()
+        for path, t in ((old[0], 1_000_000), (old[1], 2_000_000), (new, 3_000_000)):
+            os.utime(path, (t, t))
+        os.utime(root / "empty", (1_500_000, 1_500_000))
+
+        got = self.store.session_summaries()
+        self.assertEqual([(s.name, s.clips, s.last_time) for s in got],
+                         [("new_drive", 1, 3_000_000), ("old_drive", 2, 2_000_000),
+                          ("empty", 0, 1_500_000)])
+
+    def test_session_summaries_no_data_folder(self):
+        self.assertEqual(TakeStore(Path(self.tmp.name) / "missing").session_summaries(), [])
+
+    def test_find_session_ignores_case(self):
+        self.save(session="2026-12-01_drive")
+        self.assertEqual(self.store.find_session("2026-12-01_drive"), "2026-12-01_drive")
+        self.assertEqual(self.store.find_session("2026-12-01_DRIVE"), "2026-12-01_drive")
+        self.assertIsNone(self.store.find_session("2026-12-01_drive2"))
+        self.assertIsNone(self.store.find_session(""))
 
 
 if __name__ == "__main__":

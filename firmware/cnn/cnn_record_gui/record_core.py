@@ -1,9 +1,17 @@
 """
 File:        record_core.py
 Authors:     Henry (owner); first draft written with Claude
-Date:        2026-11-23
-Version:     0.3.0
-Change:      0.3.0 (manual-recording-overhaul-handoff.md, request B): manual
+Date:        2026-12-03
+Version:     0.4.0
+Change:      0.4.0 (session dropdown, owner 2026-12-03): the texts and rules
+             behind the Record panel's session dropdown, kept here so they are
+             unit-tested: each entry's text (name, clips, when last used),
+             the note under the dropdown when the session was last used on an
+             earlier day, the check of a new session's name (refuses a name
+             that exists in any case), the name a new session starts from,
+             and the session chosen at startup (the remembered one, else the
+             most recently used on disk, else <today>_bench).
+             0.3.0 (manual-recording-overhaul-handoff.md, request B): manual
              clips only. Removed with the snapshots: arming, keep armed, the
              EVT matcher, quick labels and the snapshot / manual / mark
              counters (git tag pre-manual-overhaul). Kept: the connection's
@@ -25,6 +33,7 @@ Description: The record logic behind the GUI, with no Qt dependency so it is
 
 from __future__ import annotations
 
+import datetime
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +43,149 @@ import cnn_config as cfg
 from clip_file import KIND_CLIP, clip_header, clip_kind
 from clip_recorder import Clip
 from snapshot_protocol import BootLine
-from take_store import parse_take_name, read_header
+from take_store import SessionSummary, parse_take_name, read_header
+
+# ============================================================================
+# Constants
+# ============================================================================
+
+# The session dropdown's first entry, which opens the New session dialog.
+NEW_SESSION_ITEM = "+  New session…"
+
+# Suffix of the session used when nothing is remembered and data/ is empty
+# (the text box's old default).
+DEFAULT_SESSION_SUFFIX = "_bench"
+
+# Longest session name (take_store's _SESSION_RE allows 64 characters).
+_SESSION_MAX_LEN = 64
+
+# Month names for "Dec 1" (fixed, so the text never depends on the PC's locale).
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+# ============================================================================
+# Functions
+# ============================================================================
+
+
+def when_text(when: float, today: datetime.date) -> str:
+    """
+    @param when   A time, epoch seconds.
+    @param today  Today's date (passed in for the tests).
+    @return "today", "yesterday", "Dec 1" (this year) or "2025-12-01".
+    """
+    day = datetime.date.fromtimestamp(when)
+    if day == today:
+        return "today"
+    if day == today - datetime.timedelta(days=1):
+        return "yesterday"
+    if day.year == today.year:
+        return "%s %d" % (_MONTHS[day.month - 1], day.day)
+    return day.isoformat()
+
+
+def session_item_text(summary: SessionSummary, today: datetime.date) -> str:
+    """
+    @param summary  A session on disk.
+    @param today    Today's date.
+    @return Its dropdown entry: "2026-12-01_drive · 29 clips · Dec 1".
+    """
+    return "%s · %d clip%s · %s" % (summary.name, summary.clips,
+                                    "" if summary.clips == 1 else "s",
+                                    when_text(summary.last_time, today))
+
+
+def new_session_item_text(name: str) -> str:
+    """
+    @param name  A session chosen or created in this run that has no folder yet.
+    @return Its dropdown entry.
+    """
+    return "%s · new, no clips yet" % name
+
+
+def session_note(summary: Optional[SessionSummary], today: datetime.date) -> str:
+    """
+    The gray note under the dropdown.
+    @param summary  The current session on disk, or None if it has no folder
+                    yet (a new session).
+    @param today    Today's date.
+    @return The note, or "" when there is nothing to say.
+    """
+    if summary is None:
+        return "New session: its folder is made when the first clip is saved."
+    if summary.clips == 0:
+        return ""
+    day = datetime.date.fromtimestamp(summary.last_time)
+    days = (today - day).days
+    if days < 1:
+        return ""
+    ago = "yesterday" if days == 1 else "%d days ago" % days
+    return ("Last clip here was %s (%s). New presses add to this session. For a new drive, "
+            "choose %s" % (ago, day.isoformat(), NEW_SESSION_ITEM.replace("  ", " ")))
+
+
+def suggested_session_name(today: datetime.date) -> str:
+    """
+    @param today  Today's date.
+    @return The text the New session dialog starts with: "2026-12-03_".
+    """
+    return today.isoformat() + "_"
+
+
+def new_session_problem(store, name: str) -> str:
+    """
+    Checks a name typed in the New session dialog.
+    @param store  A take_store.TakeStore.
+    @param name   The name, already stripped.
+    @return Why it cannot be a new session ("" if it can).
+    """
+    if not name:
+        return "Type a name."
+    bad = sorted({ch for ch in name if not (ch.isascii() and (ch.isalnum() or ch in "_-"))})
+    if bad:
+        shown = ", ".join("space" if ch == " " else '"%s"' % ch for ch in bad)
+        return "Not allowed: %s. Use letters, digits, _ and -." % shown
+    if name[0] in "_-":
+        return "Start with a letter or a digit."
+    if name[-1] in "_-":
+        return "End with a letter or a digit (for example, add car_route1)."
+    if len(name) > _SESSION_MAX_LEN:
+        return "Use at most %d characters (this is %d)." % (_SESSION_MAX_LEN, len(name))
+    try:
+        store.validate_session(name)
+    except ValueError:
+        return "%s is a name Windows keeps for itself." % name   # CON, COM1, ...
+    existing = store.find_session(name)
+    if existing == name:
+        return "%s already exists. Pick it from the list to add to it." % name
+    if existing is not None:
+        return ("%s already exists as %s (folder names ignore case). Pick it from the list."
+                % (name, existing))
+    return ""
+
+
+def startup_session(store, remembered: str, summaries: list, today: datetime.date) -> str:
+    """
+    The session the GUI starts in (owner, 2026-12-03).
+    @param store       A take_store.TakeStore (to check the remembered name).
+    @param remembered  The session saved at the last run ("" if none).
+    @param summaries   store.session_summaries(), most recently used first.
+    @param today       Today's date.
+    @return The remembered session if its name is valid (spelled as its
+            folder is, if one exists in another case); else the most recently
+            used session on disk; else a new <today>_bench.
+    """
+    remembered = (remembered or "").strip()
+    if remembered:
+        try:
+            store.validate_session(remembered)
+        except ValueError:
+            remembered = ""
+    if remembered:
+        low = remembered.lower()
+        return next((s.name for s in summaries if s.name.lower() == low), remembered)
+    if summaries:
+        return summaries[0].name
+    return today.isoformat() + DEFAULT_SESSION_SUFFIX
 
 # ============================================================================
 # Classes

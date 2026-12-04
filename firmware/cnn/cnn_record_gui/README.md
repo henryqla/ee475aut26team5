@@ -276,8 +276,17 @@ relabels and deletes.
 - The **settings line** (gray): the board's firmware version, rate, ranges,
   filter and settle time, which chip axis is used for vertical, roll and pitch,
   then how many readings per second arrive and how many the board had to drop.
-- **Session**: the session's name, for example `2026-11-23_bench`. Use letters,
-  digits, `_` and `-`. Press Enter after changing it.
+- **Session**: a dropdown of your sessions, the most recently used at the top,
+  each with its number of clips and the day of its last clip, for example
+  `2026-12-01_drive · 29 clips · Dec 1`. Choose one to look at its clips or to
+  add more: the next clip you record goes into the session shown here.
+  **+ New session…** at the top of the list makes a new one (Part 6, step 3).
+  If the session's last clip is from an earlier day, an amber note under the
+  dropdown says so. The dropdown is locked while a clip or a long NONE
+  records, and the mouse wheel never changes it. When the program starts, it
+  opens the session you used last (the first time on a computer: the most
+  recently used session in the `data` folder, or a new `<today>_bench` if
+  there is none).
 - **P Pothole**, **B Speed bump**, **N Nothing**: the big record buttons. The
   keys P, B and N do the same.
 - **L Long NONE**: starts a long NONE recording; while it runs, the button
@@ -350,7 +359,14 @@ decide anything; they help you decide.
 
 1. Do Part 2 if the board doesn't have 0.1.5-bench yet.
 2. Start the program, choose the board's port and click **Connect**.
-3. Set the session, for example `2026-11-23_bench`, and press Enter.
+3. Choose the session. To add to an earlier one, pick it in the **Session**
+   dropdown. For a new one, pick **+ New session…** at the top of the list,
+   finish the name (it starts with today's date, for example type `bench` to
+   make `2026-11-23_bench`) and click **Create**. The line under the name says
+   whether it can be used: letters, digits, `_` and `-` only, and not the name
+   of a session that already exists. A new session's folder is made when its
+   first clip is saved; until then the dropdown shows it as
+   `new, no clips yet`.
 4. **Keep the board still for 2 seconds after connecting** (and after every
    reset): the board measures its gyro offset then. The settings line shows the
    firmware version once the board's settings arrive (within 5 seconds).
@@ -370,7 +386,9 @@ Only once the board's mounting in the car is final (decision D5): bench and car
 clips are kept in separate sessions.
 
 - Use one session per drive, with `car` in its name, for example
-  `2026-11-30_car_route1`.
+  `2026-11-30_car_route1`. Make it with **+ New session…** before you set off
+  (Part 6, step 3). If an amber note under the dropdown says the last clip was
+  from an earlier day, you are still in an old session: make a new one.
 - The passenger presses **P** or **B** as soon as they see the pothole or bump
   coming. Pressing early is fine: the clip runs until 5 seconds after the press.
 - Press **N** now and then on normal road, and record a few minutes of **L**
@@ -385,6 +403,9 @@ clips are kept in separate sessions.
 ---
 
 ## Part 8: Look at, relabel or delete a clip
+
+To look at an earlier session's clips, choose it in the **Session** dropdown
+first. Remember that new presses then go into that session too.
 
 1. Click the clip in **Collected clips**. Its plot and facts appear on the right.
 2. To change its label, choose the new label in the dropdown under the list
@@ -465,10 +486,11 @@ there never records a clip.
 There are two kinds of tests:
 
 - the **automatic checks**, which the computer runs by itself in a few seconds;
-- tests **MAN-1 to MAN-4** (recording) and **LIV-1 to LIV-4** (the Live
-  Inference tab), which you do by hand with the program open.
+- tests **MAN-1 to MAN-4** (recording), **LIV-1 to LIV-4** (the Live
+  Inference tab) and **SES-1 to SES-3** (the Session dropdown), which you do
+  by hand with the program open.
 
-All of MAN-1 to MAN-4 and LIV-1 to LIV-4 are **NOT TESTED** until the project
+All of MAN-1 to MAN-4, LIV-1 to LIV-4 and SES-1 to SES-3 are **NOT TESTED** until the project
 owner marks them. Each test says what to do, what
 you should see, when it fails, and what to save as proof. Only the project
 owner marks a test as passed. The board's own tests (FWS-1 to FWS-4, and
@@ -485,6 +507,7 @@ it.
 press gives a clip of the right length with the right facts, even with lost
 readings, resets, `ok=0` rows or a stopped stream; presses during a recording
 are ignored; long recordings; clip files, older takes, relabel and delete;
+the Session dropdown's list, texts, new-name check and startup choice;
 the live inference lines (PROB, DET, SELFTEST) and malformed ones counted; the
 Live Inference tab's card colors, cutoff, smoothing, NO DATA and recent list;
 and that the simulated device sends what the real board does.
@@ -506,7 +529,7 @@ PowerShell:
 ```
 
 **What you should see:** a row of dots, then a line starting with
-`Ran 84 tests in`, and `OK` on the last line.
+`Ran 93 tests in`, and `OK` on the last line.
 
 **It fails if** the last line says `FAILED` or shows errors. Copy all of the text
 from the window and send it to the project owner.
@@ -617,6 +640,51 @@ and reconnects.
 
 **Proof:** screenshots and the program's log.
 
+### SES-1: Choose a session
+
+**Do:** with at least two sessions in `firmware\cnn\data\`, open the **Session**
+dropdown. Choose the older session, connect the simulated device and press
+**P** without clicking anything else first. Then roll the mouse wheel over the
+closed dropdown.
+
+**You should see:** the sessions listed newest first, each with the number of
+clips in its folder (not counting `_deleted`) and the day of its last clip;
+after choosing, Collected clips and the top bar show that session, an amber
+note says its last clip was on an earlier day, and the new clip is saved in its
+folder; the wheel scrolls the left column and never changes the session.
+
+**Fails if** a press after choosing doesn't record, the clip lands in another
+folder, or the wheel changes the session.
+
+**Proof:** screenshots of the open list and of the note, and the folder listing.
+
+### SES-2: New session
+
+**Do:** choose **+ New session…**. Try `my drive`, `2026-12-03_`, and the name of
+an existing session in capitals (for example `2026-12-01_DRIVE`). Then type a
+new name and click **Create**. Press **P** once. Then try **+ New session…**
+again and click **Cancel**.
+
+**You should see:** the name box starts with today's date and `_`; each bad name
+gets a red line saying why, and **Create** is gray; the new name shows as
+`new, no clips yet` and its folder doesn't exist until the clip is saved; after
+the clip, its entry shows `1 clip · today`; Cancel leaves the session as it was.
+
+**Fails if** a bad or existing name can be created, or a folder appears before
+the first clip.
+
+**Proof:** screenshots of the dialog and the folder listing.
+
+### SES-3: Locked while recording, remembered between runs
+
+**Do:** press **P** and try the dropdown during the countdown; start **L** and
+try it again; stop **L**. Close the program and start it again.
+
+**You should see:** the dropdown is gray during the clip and the long
+recording; after the restart the same session is chosen.
+
+**Proof:** screenshots.
+
 ## If something goes wrong
 
 - **It says `'python' is not recognized` or `Python was not found`.**
@@ -645,8 +713,14 @@ and reconnects.
   Arduino IDE.
 
 - **The record buttons are grayed out.** Point at one to see why: the program
-  must be connected, and the session name must be valid (press Enter after
-  typing it).
+  must be connected, and a session must be chosen. The buttons are also gray
+  while a clip is recording.
+
+- **A session isn't in the Session dropdown.** The list is read again each
+  time you open it. Only folders in `firmware\cnn\data\` whose names use
+  letters, digits, `_` and `-` (starting with a letter or digit) are listed. A
+  new session you made but never recorded into has no folder, so it leaves
+  the list once you choose another session.
 
 - **Live IMU stays empty and says "waiting for L lines".** The board isn't
   sending readings. If the settings line says **this firmware sends no L
@@ -764,10 +838,11 @@ buttons use the `record-key` role.
 | `app_styles.py` | The look: tokens, the style sheet, the dark palette and title bar |
 | `main_window.py` | The window, the top bar, the layout and its splitters |
 | `record_widget.py` | The Record panel: connection, session, record keys, simulator controls |
-| `record_core.py` | Session, board settings, saving clips, delete last, session counts (no Qt) |
+| `session_picker.py` | The Session dropdown and the New session dialog |
+| `record_core.py` | Session, board settings, saving clips, delete last, session counts, the Session dropdown's texts and rules (no Qt) |
 | `clip_recorder.py` | The rolling buffer, clips and long recordings (no Qt) |
 | `clip_file.py` | The clip file format: header, facts, `load_clip()`, info lines (numpy, no Qt) |
-| `take_store.py` | Clip files on disk: atomic writes, numbering, relabel, delete (standard library) |
+| `take_store.py` | Clip files on disk: atomic writes, numbering, relabel, delete, the list of sessions (standard library) |
 | `serial_handler.py` | The reader thread: port or simulated device, parsing, batches, reconnecting |
 | `snapshot_protocol.py` | Parses the board's lines (standard library) |
 | `sim_source.py` | The simulated device and its test controls (standard library) |
