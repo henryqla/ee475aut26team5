@@ -23,7 +23,7 @@ HOW IT WORKS
                                                                     │
   roads.segment_matches, roads.drive_pieces ◀───────────────────────┘ stored through 3 functions
                     │
-  road_quality_snapped(...) ──▶ app map: ROAD rows (on the road) + CELL rows (everything else)
+  road_quality_snapped(...) ──▶ app map: ROAD rows only (matched to a road)
 
 Pieces:
   - Valhalla:        a map-matching server, built from the Washington OSM extract. Runs in
@@ -36,7 +36,9 @@ Pieces:
                      more segments later, and trips missed while something was down.
   - Map function:    road_quality_snapped. 15 m pieces per OSM road and direction, age-weighted
                      median roughness (14-day half-life), longer pieces with piece_m when zoomed
-                     out. Unmatched segments come back with the cell method (kind CELL).
+                     out. Unmatched segments (GPS errors near buildings, parking lots) aren't
+                     shown; since migration road_rows_only there are no CELL rows, so a trip
+                     shows only once it's matched. Raw segments are kept.
   - Unchanged:       events_in_area, all tables
                      the app writes to.
 
@@ -63,7 +65,8 @@ This applies two migrations and keeps all data:
 Check:   bash checks/check_access.sh      (all PASS: access rules for the app are unchanged)
          bash checks/check_map_functions.sh   (all PASS: the old functions are unchanged)
 
-The new map function already works now: with no roads loaded, everything comes back as CELL.
+With no roads loaded and nothing matched yet, the new map function returns no rows (it only
+returns matched ROAD rows; events_in_area still shows pins).
 
 
 ------------------------------------------------------------------
@@ -164,8 +167,8 @@ Watch its log:
     journalctl -u road-matcher -f
 
 On first start it matches every trip already stored (one log line per trip). Fake trips that
-don't follow roads (e.g. the check scripts' Pacific drives) show as NO_MATCH: expected; they stay
-on the map as CELL rows.
+don't follow roads (e.g. the check scripts' Pacific drives) show as NO_MATCH: expected; they don't
+show on the road-quality map (their event pins still do).
 
 Run it again after pulling a new road_matcher.py or requirements.txt (it also changes the
 password; that's fine).
@@ -193,9 +196,9 @@ STEP 7 - Run the checks
     bash checks/check_snapped_map.sh
 
   End to end: uploads 5 fake test drives on a quiet road in eastern Washington (plus one in the
-  Pacific), checks they show as CELL before matching, ends them, waits for the matcher, then
-  checks the ROAD rows (directions kept apart, age-weighted median, piece_m, filters). Deletes
-  everything at the end. All should PASS.
+  Pacific), checks they don't show before matching, ends them, waits for the matcher, then
+  checks the ROAD rows (directions kept apart, age-weighted median, piece_m, filters) and that
+  no CELL rows come back anywhere. Deletes everything at the end. All should PASS.
 
 
 ------------------------------------------------------------------
@@ -291,8 +294,8 @@ Service won't start (journalctl -u road-matcher -n 50)
 "database unavailable ... retrying" in the log
     Normal after a reboot until you run supabase start.
 
-A trip stays CELL after it ended
-    journalctl -u road-matcher -n 50 shows why. NO_MATCH means Valhalla found no road (off-road,
+A trip doesn't show on the map after it ended
+    Only matched drives are drawn. journalctl -u road-matcher -n 50 shows why. NO_MATCH means Valhalla found no road (off-road,
     or a road missing from OSM). A Valhalla error is retried at the next catch-up (30 min).
 
 Never `supabase db reset`: it wipes trips AND the loaded roads (step 5 would have to be redone).
@@ -305,5 +308,6 @@ REMOVING IT
     sudo systemctl disable --now road-matcher && sudo rm /etc/systemd/system/road-matcher.service && sudo systemctl daemon-reload
     cd valhalla && docker compose down && cd ..
 
-The tables stay (they're harmless; road_quality_snapped then returns CELL rows only). Removing
-them would need a new migration.
+The tables stay (they're harmless), but road_quality_snapped then shows only trips matched
+before removal: new trips won't appear. Going back to the cell method would need a new migration
+(roads.fallback_cells was dropped in road_rows_only).

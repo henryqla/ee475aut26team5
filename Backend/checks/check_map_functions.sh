@@ -3,8 +3,9 @@
 # including the since_ms / until_ms time filter and tile edges? Uploads four FAKE_DEVICE test
 # drives in the middle of the Pacific (so no real data is nearby), calls the function as the web map would
 # (not signed in), then deletes the drives and the test user with the secret key. Also checks
-# that the old road_quality_in_area is gone. Prints PASS/FAIL only; never prints a key.
-# road_quality_snapped is checked by check_snapped_map.sh (it needs the road matcher).
+# that the old road_quality_in_area is gone, and that road_quality_snapped returns no CELL rows
+# (the unmatched test drives don't show on the road map). Prints PASS/FAIL only; never prints a key.
+# The rest of road_quality_snapped is checked by check_snapped_map.sh (it needs the road matcher).
 #
 # Run on the laptop, with Supabase started and all migrations applied (supabase migration up):
 #     cd ~/ee475aut26team5/Backend && bash checks/check_map_functions.sh
@@ -145,7 +146,13 @@ echo "${BOLD}5. road_quality_in_area is gone${RESET}"
 req POST /rest/v1/rpc/road_quality_in_area "" "{$BOX,\"include_fake\":true}"
 [[ $CODE == 404 ]] && pass "calling it returns 404 (function not found)" || fail "expected 404, got $CODE: ${BODY:0:300}"
 
-echo "${BOLD}6. Cleanup${RESET}"
+echo "${BOLD}6. road_quality_snapped: ROAD rows only${RESET}"
+# The test drives are in the middle of the Pacific and never ended, so they're never matched to
+# a road: they used to come back as CELL rows, now not at all (their pothole pins above stay).
+req POST /rest/v1/rpc/road_quality_snapped "" "{$BOX,\"include_fake\":true}"
+expect "the web map can call it; the unmatched test drives return no kind = 'CELL' rows (no rows at all)" 'rows == []'
+
+echo "${BOLD}7. Cleanup${RESET}"
 code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X DELETE "$API/rest/v1/trips?id=in.($A,$B,$C,$D)" -H "apikey: $SECRET")
 [[ $code == 2* ]] && pass "test trips deleted with the secret key" || fail "couldn't delete test trips ($code); delete trips $A $B $C $D in Studio"
 curl -s -m 5 -o /dev/null -X DELETE "$API/auth/v1/admin/users/$USER_ID" -H "apikey: $SECRET"

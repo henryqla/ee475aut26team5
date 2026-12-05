@@ -2,10 +2,11 @@
 # check_snapped_map.sh - end-to-end check of road matching and road_quality_snapped (contract §7).
 # Picks a quiet two-way road in eastern Washington with no stored drives near it, uploads five
 # FAKE_DEVICE test drives as the app would (four on that road, one in the middle of the Pacific),
-# checks they show as CELL rows before matching, ends the trips so the road-matcher service
-# matches them, then checks the ROAD rows. Roughness is speed-adjusted to 25 mph (§8), and the
-# box split into four tiles must return every row exactly once. Deletes everything with the
-# secret key at the end.
+# checks they aren't on the map before matching (only ROAD rows are returned, never CELL rows),
+# ends the trips so the road-matcher service matches them, then checks the ROAD rows. Roughness
+# is speed-adjusted to 25 mph (§8), and the box split into four tiles must return every row
+# exactly once. The unmatched Pacific drive must not show, but its raw segments stay. Finally
+# checks that no CELL rows come back anywhere. Deletes everything with the secret key at the end.
 # Prints PASS/FAIL only; never prints a key.
 #
 # Run on the laptop with Supabase, Valhalla and the road-matcher service running:
@@ -173,14 +174,7 @@ done
 (( ok )) && pass "5 trips, 75 segments uploaded" || fail "upload failed (last: $CODE: ${BODY:0:300})"
 
 req POST /rest/v1/rpc/road_quality_snapped "" "{$BOX,\"include_fake\":true}"
-expect "before matching: shown with the cell method (CELL rows only)" 'len(cell) > 0 and road == []'
-# Each drive's first and last segment reaches speed x 1 s / 2 past its point: 5 m for A and B,
-# only 1 m for D (2 m/s), so the cells at the two ends of the drive have only A and B in them.
-expect "before matching: cells use the speed-adjusted, age-weighted median (D: 0.9 at 10 mph, about 1.50)" \
-    '[r for r in fwd(cell) if r["drives"] == 3] and all(abs(r["roughness"] - adj(0.9, 2)) < 0.01 for r in fwd(cell) if r["drives"] == 3)'
-expect "before matching: end cells only A and B reach (D is slower) have 2 drives, median A (about 0.105)" \
-    'sum(r["drives"] != 3 for r in fwd(cell)) <= 4 and all(r["drives"] == 2 and abs(r["roughness"] - adj(0.1, 10)) < 0.01 for r in fwd(cell) if r["drives"] != 3)'
-tiles "before matching: the box cut into 4 tiles returns every CELL row exactly once" '"include_fake":true'
+expect "before matching: not on the map yet (no CELL rows, no ROAD rows)" 'rows == []'
 
 echo "${BOLD}4. End the trips; the matcher should match them within a minute${RESET}"
 ok=1
@@ -214,7 +208,7 @@ req POST /rest/v1/rpc/road_quality_snapped "" "{$BOX}"
 expect "fake data is hidden by default" 'rows == []'
 req POST /rest/v1/rpc/road_quality_snapped "" "{$BOX,\"include_fake\":true}"
 expect "the web map (not signed in) can call it" 'len(rows) > 0'
-expect "after matching: all ROAD rows, no CELL rows left" 'len(road) > 0 and cell == []'
+expect "after matching: ROAD rows only, no CELL rows" 'len(road) > 0 and cell == [] and len(road) == len(rows)'
 expect "ROAD rows are on way $WAY, two-way, with a path of 2+ points" \
     'all(r["piece_id"].startswith("R:'"$WAY"':") and r["oneway"] is False and len(r["path"]) >= 2 for r in road)'
 expect "along the road: 3 drives, speed-adjusted age-weighted median (D, about 1.50), weight about 1.5" \
@@ -233,7 +227,9 @@ expect "piece_m 60: fewer, longer pieces along the road (2-4, longest over 15 m)
 req POST /rest/v1/rpc/road_quality_snapped "" "{$BOX,\"include_fake\":true,\"vehicle_id\":\"truck\"}"
 expect "vehicle_id filter: truck sees none of the camry rows" 'rows == []'
 req POST /rest/v1/rpc/road_quality_snapped "" "{$PAC_BOX,\"include_fake\":true}"
-expect "Pacific drive (no road): still shown, as CELL rows" 'len(cell) > 0 and road == [] and all(r["drives"] == 1 and r["lanes_dir"] is None for r in cell)'
+expect "Pacific drive (no road, NO_MATCH): not on the map" 'rows == []'
+[[ $(q "select count(*) from public.segments where trip_id = '$P'") == 15 ]] \
+    && pass "Pacific drive: its 15 raw segments are still stored" || fail "Pacific drive's raw segments are missing"
 
 echo "${BOLD}6. Tiles: every row from exactly one tile${RESET}"
 tiles "ROAD rows, piece_m 15: the box cut into 4 tiles returns every row exactly once" '"include_fake":true'
@@ -250,12 +246,19 @@ expect "until a day ago: only A and B along the road (2 drives, median A: 0.1 at
     'fwd(road) and back(road) == [] and all(r["drives"] == 2 and abs(r["roughness"] - adj(0.1, 10)) < 0.01 for r in fwd(road))'
 req POST /rest/v1/rpc/road_quality_snapped "" "{$BOX,\"include_fake\":true,\"since_ms\":$((NOW + 3600000))}"
 expect "since a time after every drive: nothing" 'rows == []'
-req POST /rest/v1/rpc/road_quality_snapped "" "{$PAC_BOX,\"include_fake\":true,\"since_ms\":$CUT}"
-expect "CELL rows follow the filter too: Pacific drive shown since a day ago" 'len(cell) > 0'
-req POST /rest/v1/rpc/road_quality_snapped "" "{$PAC_BOX,\"include_fake\":true,\"until_ms\":$CUT}"
-expect "CELL rows follow the filter too: Pacific drive hidden until a day ago" 'rows == []'
 
-echo "${BOLD}8. Cleanup${RESET}"
+echo "${BOLD}8. No CELL rows anywhere${RESET}"
+# A box around every stored segment (as time_map_functions.sh uses; a whole-world box would
+# break the function's UTM transform). PostgREST applies ?kind=neq.ROAD to the function's
+# result, so this returns every non-ROAD row there, real and fake, in one page (empty = none).
+IFS='|' read -r AS AW AN AE <<<"$(q "select min(lat) - 0.001, min(lon) - 0.001, max(lat) + 0.001, max(lon) + 0.001 from public.segments where lat is not null")"
+req POST "/rest/v1/rpc/road_quality_snapped?kind=neq.ROAD" "" "{\"south\":$AS,\"west\":$AW,\"north\":$AN,\"east\":$AE,\"include_fake\":true}"
+expect "road_quality_snapped returns no kind = 'CELL' rows (around every stored segment, real and fake)" 'rows == []'
+[[ $(q "select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'roads' and p.proname = 'fallback_cells'") == 0 ]] \
+    && pass "roads.fallback_cells is gone" || fail "roads.fallback_cells still exists"
+
+echo "${BOLD}9. Cleanup${RESET}"
 code=$(curl -s -m 5 -o /dev/null -w '%{http_code}' -X DELETE "$API/rest/v1/trips?id=in.($A,$B,$C,$D,$P)" -H "apikey: $SECRET")
 [[ $code == 2* ]] && pass "test trips deleted with the secret key" || fail "couldn't delete test trips ($code); delete trips $A $B $C $D $P in Studio"
 [[ $(q "select count(*) from roads.drive_pieces where trip_id in ($IDS)") == 0 ]] \
