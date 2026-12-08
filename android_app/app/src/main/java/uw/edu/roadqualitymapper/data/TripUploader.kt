@@ -23,8 +23,10 @@ private const val BATCH_SIZE = 60
 
 private const val TAG = "TripUploader"
 
-/** Postgres error code for a row that breaks one of a table's check rules. */
-private const val CHECK_VIOLATION = "23514"
+/** Postgres error codes for a row the server will always refuse, so it's kept on the phone. */
+private const val CHECK_VIOLATION = "23514"         // breaks one of the table's check rules
+private const val FOREIGN_KEY_VIOLATION = "23503"   // its trip (or vehicle) isn't on the server
+private const val NOT_ALLOWED = "42501"             // its trip belongs to another sign-in (row-level security)
 
 data class UploadStatus(
     val uploading: Boolean = false,
@@ -61,7 +63,7 @@ object TripUploader {
             return true
         }
         return lock.withLock {
-            _status.value = _status.value.copy(uploading = true)
+            _status.value = _status.value.copy(uploading = true, uploaded = 0)
             try {
                 val rows = upload(RoadDatabase.get(context).dao(), SupabaseTripRepository())
                 val kept = rejectedSegments.size + rejectedEvents.size
@@ -158,10 +160,12 @@ object TripUploader {
         }
     }
 
-    /** The name of the table rule a rejected row broke, or null if the error was something else. */
-    private fun PostgrestRestException.brokenRule(): String? {
-        if (code != CHECK_VIOLATION) return null
-        return Regex("constraint \"([^\"]+)\"").find(error)?.groupValues?.get(1) ?: "a table rule"
+    /** What a refused row broke, or null if the error might pass on a retry (no signal, say). */
+    private fun PostgrestRestException.brokenRule(): String? = when (code) {
+        CHECK_VIOLATION -> Regex("constraint \"([^\"]+)\"").find(error)?.groupValues?.get(1) ?: "a table rule"
+        FOREIGN_KEY_VIOLATION -> "its trip isn't on the server"
+        NOT_ALLOWED -> "its trip belongs to another sign-in"
+        else -> null
     }
 
     private suspend fun uploadTripRow(dao: RoadDao, repository: TripRepository, trip: TripEntity) {

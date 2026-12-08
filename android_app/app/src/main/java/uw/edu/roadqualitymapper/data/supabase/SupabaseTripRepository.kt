@@ -7,31 +7,24 @@ import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
-import io.github.jan.supabase.postgrest.query.Order
-import io.github.jan.supabase.postgrest.query.PostgrestRequestBuilder
 import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.serializer.KotlinXSerializer
 import kotlinx.serialization.json.Json
 import kotlin.time.Duration.Companion.seconds
 import uw.edu.roadqualitymapper.BuildConfig
 import uw.edu.roadqualitymapper.data.BoundingBox
-import uw.edu.roadqualitymapper.data.DataSource
 import uw.edu.roadqualitymapper.data.EventSpot
 import uw.edu.roadqualitymapper.data.RoadEvent
 import uw.edu.roadqualitymapper.data.RoadPiece
 import uw.edu.roadqualitymapper.data.Segment
 import uw.edu.roadqualitymapper.data.Trip
 import uw.edu.roadqualitymapper.data.TripRepository
-import uw.edu.roadqualitymapper.data.Vehicle
 
 /** Rows per upload request (contract §6). */
 private const val UPLOAD_BATCH_SIZE = 60
 
 /** The server returns at most this many rows per request (Ben's config.toml, max_rows). */
 private const val PAGE_SIZE = 1000L
-
-/** How many trips the map loads at most, newest first. */
-private const val MAX_TRIPS = 50L
 
 /** The one Supabase connection for the whole app. URL and key come from local.properties. */
 object SupabaseConnection {
@@ -97,25 +90,6 @@ class SupabaseTripRepository(
         }
     }
 
-    override suspend fun trips(includeFake: Boolean): List<Trip> =
-        client.from(Tables.TRIPS).select {
-            if (!includeFake) filter { eq(Columns.SOURCE, DataSource.REAL.name) }
-            order(Columns.START_TIME, Order.DESCENDING)
-            limit(MAX_TRIPS)
-        }.decodeList<TripRow>().map { it.toTrip() }
-
-    override suspend fun segmentsForTrip(tripId: String): List<Segment> =
-        selectAllPages<SegmentRow>(Tables.SEGMENTS) {
-            filter { eq(Columns.TRIP_ID, tripId) }
-            order(Columns.T_START, Order.ASCENDING)
-        }.map { it.toSegment() }
-
-    override suspend fun eventsForTrip(tripId: String): List<RoadEvent> =
-        selectAllPages<EventRow>(Tables.EVENTS) {
-            filter { eq(Columns.TRIP_ID, tripId) }
-            order(Columns.T, Order.ASCENDING)
-        }.map { it.toEvent() }
-
     override suspend fun roadQuality(
         area: BoundingBox, pieceM: Int, includeFake: Boolean, vehicleId: String?, sinceMs: Long?,
     ): List<RoadPiece> =
@@ -127,9 +101,6 @@ class SupabaseTripRepository(
         rpcAllPages<EventSpotRow, AreaParams>(Functions.EVENTS_IN_AREA, area.toParams(includeFake, vehicleId, sinceMs))
             .map { it.toEventSpot() }
 
-    override suspend fun vehicles(): List<Vehicle> =
-        client.from(Tables.VEHICLES).select().decodeList<VehicleRow>().map { it.toVehicle() }
-
     /**
      * Writing needs a signed-in phone. The first time, this makes an anonymous account (no
      * password, nothing for the user to do); after that, the saved session is reused.
@@ -138,20 +109,6 @@ class SupabaseTripRepository(
         val auth = client.auth
         auth.awaitInitialization()   // finish loading a saved session first
         if (auth.currentSessionOrNull() == null) auth.signInAnonymously()
-    }
-
-    /**
-     * Reads every matching row, [PAGE_SIZE] at a time, since the server caps each request.
-     * [query] must include an order, so pages don't overlap or skip rows.
-     */
-    private suspend inline fun <reified T : Any> selectAllPages(
-        table: String,
-        crossinline query: PostgrestRequestBuilder.() -> Unit,
-    ): List<T> = readAllPages { from, to ->
-        client.from(table).select {
-            query()
-            range(from, to)
-        }.decodeList<T>()
     }
 
     /** Calls a database function and reads every result row. Ben's functions sort their results. */

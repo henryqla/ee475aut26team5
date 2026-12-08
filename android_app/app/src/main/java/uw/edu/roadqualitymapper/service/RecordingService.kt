@@ -49,7 +49,6 @@ import uw.edu.roadqualitymapper.data.TripUploader
 import uw.edu.roadqualitymapper.data.UploadWork
 import uw.edu.roadqualitymapper.data.shortMessage
 import uw.edu.roadqualitymapper.data.speedAdjustedRoughness
-import uw.edu.roadqualitymapper.data.local.DeviceMessageEntity
 import uw.edu.roadqualitymapper.data.local.EventEntity
 import uw.edu.roadqualitymapper.data.local.RoadDao
 import uw.edu.roadqualitymapper.data.local.RoadDatabase
@@ -124,7 +123,6 @@ class RecordingService : Service() {
                 val fix = location.toGpsFix()
                 fixes.add(fix)
                 RecordingState.update { it.copy(lastFix = fix, fixCount = it.fixCount + 1) }
-                scope.launch { dao.insertFix(fix.toEntity(currentTrip.id)) }
             }
             saveReadyMessages()
         }
@@ -264,7 +262,6 @@ class RecordingService : Service() {
             }
         }
         DeviceConnection.messages.collect { received ->
-            dao.insertMessage(DeviceMessageEntity(tripId = trip.id, receivedAt = received.receivedAt, text = received.text))
             val message = received.message
             // Unsynced messages carry device time, not phone time, so they can't be placed (contract §2).
             if ((message is SegMessage || message is EvtMessage) && message.synced) {

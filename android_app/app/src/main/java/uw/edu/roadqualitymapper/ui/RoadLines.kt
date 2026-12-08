@@ -73,7 +73,7 @@ fun linePath(line: List<RoadPiece>): List<LatLng> =
 
 /** Same direction setup and width, so one line can draw both. */
 private fun drawnAlike(a: RoadPiece, b: RoadPiece) =
-    a.kind == b.kind && a.lanesDir == b.lanesDir && a.oneway == b.oneway
+    a.lanesDir == b.lanesDir && a.oneway == b.oneway
 
 /** How sharply the road turns from [a]'s last step into [b]'s first: 0 straight on, up to 2 for a U-turn. */
 private fun turnBetween(a: RoadPiece, b: RoadPiece): Double {

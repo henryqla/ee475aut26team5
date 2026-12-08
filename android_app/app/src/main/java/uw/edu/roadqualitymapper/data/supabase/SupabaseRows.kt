@@ -9,10 +9,8 @@ import uw.edu.roadqualitymapper.data.EventSpot
 import uw.edu.roadqualitymapper.data.PathPoint
 import uw.edu.roadqualitymapper.data.RoadEvent
 import uw.edu.roadqualitymapper.data.RoadPiece
-import uw.edu.roadqualitymapper.data.RoadPieceKind
 import uw.edu.roadqualitymapper.data.Segment
 import uw.edu.roadqualitymapper.data.Trip
-import uw.edu.roadqualitymapper.data.Vehicle
 
 // The only file that knows Supabase table, column and function names (docs/data-contract.md §7).
 // If one is renamed, change it here and nowhere else.
@@ -21,7 +19,6 @@ import uw.edu.roadqualitymapper.data.Vehicle
 // out: the app never sends them, and extra columns in query results are ignored.
 
 internal object Tables {
-    const val VEHICLES = "vehicles"
     const val TRIPS = "trips"
     const val SEGMENTS = "segments"
     const val EVENTS = "events"
@@ -49,14 +46,6 @@ internal object Functions {
     const val ROAD_QUALITY_SNAPPED = "road_quality_snapped"
     const val EVENTS_IN_AREA = "events_in_area"
 }
-
-@Serializable
-internal data class VehicleRow(
-    @SerialName("id") val id: String,
-    @SerialName("name") val name: String,
-    @SerialName("type") val type: String,
-    @SerialName("scale_factor") val scaleFactor: Double,
-)
 
 @Serializable
 internal data class TripRow(
@@ -137,7 +126,6 @@ internal data class SnappedAreaParams(
 @Serializable
 internal data class RoadPieceRow(
     @SerialName("piece_id") val pieceId: String,
-    @SerialName("kind") val kind: String,
     @SerialName("path") val path: List<List<Double>>,   // [[lat, lon], ...]
     @SerialName("lat") val lat: Double,
     @SerialName("lon") val lon: Double,
@@ -167,8 +155,6 @@ internal data class EventSpotRow(
 // ---------------------------------------------------------------- app models <-> rows
 // Stored values are the UPPERCASE enum names (REAL, POTHOLE, ...), the same as the Kotlin enums.
 
-internal fun VehicleRow.toVehicle() = Vehicle(id = id, name = name, type = type, scaleFactor = scaleFactor)
-
 internal fun Trip.toRow(appVersion: String) = TripRow(
     id = id,
     vehicleId = vehicleId,
@@ -176,15 +162,6 @@ internal fun Trip.toRow(appVersion: String) = TripRow(
     endTime = endTime,
     source = source.name,
     appVersion = appVersion,
-    fwVersion = fwVersion,
-)
-
-internal fun TripRow.toTrip() = Trip(
-    id = id,
-    vehicleId = vehicleId,
-    startTime = startTime,
-    endTime = endTime,
-    source = dataSourceOf(source),
     fwVersion = fwVersion,
 )
 
@@ -212,20 +189,6 @@ internal fun Segment.toRow(trip: Trip): SegmentRow {
     )
 }
 
-internal fun SegmentRow.toSegment() = Segment(
-    tStart = tStart,
-    tEnd = tEnd,
-    lat = lat,
-    lon = lon,
-    speedMps = speedMps,
-    gpsAccuracyM = gpsAccuracyM,
-    headingDeg = headingDeg,
-    rmsZ = rmsZ,
-    peakZ = peakZ,
-    rollRms = rollRms,
-    pitchRms = pitchRms,
-)
-
 /** Values are cleaned to what the table's checks allow, as for segments. */
 internal fun RoadEvent.toRow(): EventRow {
     val position = validPosition(lat, lon)
@@ -248,25 +211,6 @@ internal fun RoadEvent.toRow(): EventRow {
         source = source.name,
     )
 }
-
-internal fun EventRow.toEvent() = RoadEvent(
-    id = id,
-    tripId = tripId,
-    vehicleId = vehicleId,
-    t = t,
-    lat = lat,
-    lon = lon,
-    speedMps = speedMps,
-    gpsAccuracyM = gpsAccuracyM,
-    headingDeg = headingDeg,
-    eventClass = eventClassOf(eventClass) ?: EventClass.UNKNOWN,
-    peakZ = peakZ,
-    rollPeak = rollPeak,
-    pitchPeak = pitchPeak,
-    conf = conf,
-    userLabel = userLabel?.let { eventClassOf(it) },
-    source = dataSourceOf(source),
-)
 
 internal fun BoundingBox.toParams(includeFake: Boolean, vehicleId: String?, sinceMs: Long?) = AreaParams(
     south = south,
@@ -291,8 +235,6 @@ internal fun BoundingBox.toSnappedParams(pieceM: Int, includeFake: Boolean, vehi
 
 internal fun RoadPieceRow.toRoadPiece() = RoadPiece(
     pieceId = pieceId,
-    // An unknown kind (e.g. one added later) is drawn like CELL: as sent, with no side offset.
-    kind = RoadPieceKind.entries.firstOrNull { it.name == kind } ?: RoadPieceKind.CELL,
     path = path.filter { it.size >= 2 }.map { PathPoint(lat = it[0], lon = it[1]) },
     lat = lat,
     lon = lon,
@@ -319,8 +261,6 @@ internal fun EventSpotRow.toEventSpot() = EventSpot(
 )
 
 // Unknown values (e.g. one added to the database later) fall back instead of crashing the app.
-private fun dataSourceOf(value: String) = DataSource.entries.firstOrNull { it.name == value } ?: DataSource.REAL
-
 private fun eventClassOf(value: String) = EventClass.entries.firstOrNull { it.name == value }
 
 // Cleaning values to the tables' checks (contract §7). The fixes are tiny or replace a reading

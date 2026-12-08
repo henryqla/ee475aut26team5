@@ -65,20 +65,12 @@ data class GpsFix(
     val accuracyM: Double?,
 )
 
-/** One whole trip with its data, as drawn on the map. Comes from the fake file or from Supabase. */
-data class Drive(
-    val trip: Trip,
-    val segments: List<Segment>,
-    val events: List<RoadEvent>,
-)
-
 /**
  * One piece of road in one direction of travel, combined over every drive that covered it
  * (contract §7, road_quality_snapped). This is what the Road quality map draws.
  */
 data class RoadPiece(
     val pieceId: String,             // stable id from the server
-    val kind: RoadPieceKind,
     val path: List<PathPoint>,       // in the direction of travel; drawn as one line
     val lat: Double,                 // middle of the piece
     val lon: Double,
@@ -88,15 +80,10 @@ data class RoadPiece(
     val drives: Int,                 // how many drives this is based on
     val weight: Double,              // sum of the drives' age weights (1.0 = one drive from today)
     val lastT: Long,                 // epoch millis of the newest drive
-    val oneway: Boolean?,            // ROAD only: one-way road (each side of a divided highway); null for CELL
-    val lanesDir: Int?,              // ROAD only: lanes in this direction (1–8), only for the drawn width; null for CELL
-    val roadName: String?,           // ROAD only: OpenStreetMap road name, may be null
+    val oneway: Boolean?,            // one-way road (each side of a divided highway)
+    val lanesDir: Int?,              // lanes in this direction (1–8), only for the drawn width
+    val roadName: String?,           // OpenStreetMap road name, may be null
 )
-
-enum class RoadPieceKind {
-    ROAD,   // snapped to an OpenStreetMap road; the path lies on the road's center line
-    CELL,   // not on a matched road (parking lot, road missing from OSM, trip not matched yet)
-}
 
 data class PathPoint(val lat: Double, val lon: Double)
 
@@ -110,13 +97,6 @@ data class EventSpot(
     val passes: Int,                 // drives that went past it in the same direction (hits <= passes)
     val lastT: Long,                 // epoch millis of the latest hit
     val maxPeakZ: Double,            // g, largest peak among the hits
-)
-
-data class Vehicle(
-    val id: String = "",
-    val name: String = "",
-    val type: String = "",             // "truck", "sedan", "suv"
-    val scaleFactor: Double = 1.0,     // set later from reference-route calibration
 )
 
 /** Visible map area. Kept separate from Google Maps types so the data layer doesn't depend on Maps. */
