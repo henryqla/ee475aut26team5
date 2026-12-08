@@ -67,7 +67,10 @@ data class EventEntity(
     val uploaded: Boolean = false,
 )
 
-/** Every GPS fix of a trip, as received. Not uploaded; kept for re-processing and replay. */
+// shortcut: gps_fixes and device_messages are no longer written (nothing read them); the tables
+// stay because removing them changes the schema, which wipes the phone's un-uploaded data.
+// Drop them with the next real database migration.
+/** Was: every GPS fix of a trip, as received. */
 @Entity(tableName = "gps_fixes", indices = [Index("tripId")])
 data class GpsFixEntity(
     @PrimaryKey(autoGenerate = true) val rowId: Long = 0,
@@ -80,7 +83,7 @@ data class GpsFixEntity(
     val accuracyM: Double?,
 )
 
-/** Every message from the device during a trip, exactly as received. Not uploaded. */
+/** Was: every message from the device during a trip, exactly as received. */
 @Entity(tableName = "device_messages", indices = [Index("tripId")])
 data class DeviceMessageEntity(
     @PrimaryKey(autoGenerate = true) val rowId: Long = 0,
@@ -143,12 +146,3 @@ fun EventEntity.toEvent(trip: TripEntity) = RoadEvent(
     source = trip.source,
 )
 
-fun GpsFix.toEntity(tripId: String) = GpsFixEntity(
-    tripId = tripId,
-    t = t,
-    lat = lat,
-    lon = lon,
-    speedMps = speedMps,
-    headingDeg = headingDeg,
-    accuracyM = accuracyM,
-)

@@ -111,7 +111,7 @@ fun AppScaffold() {
                 when (Tab.entries[page]) {
                     Tab.CONNECT -> ConnectScreen(screenModifier)
                     Tab.DRIVE -> DriveScreen(screenModifier)
-                    Tab.MAP -> MapScreen(screenModifier)
+                    Tab.MAP -> MapScreen(visible = currentTab == Tab.MAP, modifier = screenModifier)
                 }
             }
         }

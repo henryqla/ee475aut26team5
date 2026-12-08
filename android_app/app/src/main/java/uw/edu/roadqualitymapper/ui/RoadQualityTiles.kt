@@ -26,7 +26,7 @@ import kotlin.math.tan
  * size (as a web-map tile zoom: each step down doubles the tile's width), and whether pothole and
  * speed bump pins are loaded. Tiles are about one to two phone screens across.
  */
-data class ZoomBand(val pieceM: Int, val tileZoom: Int, val withEvents: Boolean)
+data class ZoomBand(val pieceM: Int, val tileZoom: Int)
 
 /**
  * Longer pieces when zoomed out, so a big area loads fewer rows (3000 m is the server's longest).
@@ -34,12 +34,12 @@ data class ZoomBand(val pieceM: Int, val tileZoom: Int, val withEvents: Boolean)
  * (EventDots.kt). There are few enough of them that even the biggest tiles load quickly.
  */
 fun zoomBand(zoom: Float): ZoomBand = when {
-    zoom >= 15f -> ZoomBand(pieceM = 15, tileZoom = 14, withEvents = true)     // tiles ≈ 1.7 km
-    zoom >= 14f -> ZoomBand(pieceM = 60, tileZoom = 13, withEvents = true)     // ≈ 3.3 km
-    zoom >= 13f -> ZoomBand(pieceM = 240, tileZoom = 12, withEvents = true)    // ≈ 6.6 km
-    zoom >= 11f -> ZoomBand(pieceM = 960, tileZoom = 10, withEvents = true)    // ≈ 26 km
-    zoom >= 8f -> ZoomBand(pieceM = 3000, tileZoom = 7, withEvents = true)     // ≈ 210 km
-    else -> ZoomBand(pieceM = 3000, tileZoom = max(0, floor(zoom).toInt() - 1), withEvents = true)
+    zoom >= 15f -> ZoomBand(pieceM = 15, tileZoom = 14)     // tiles ≈ 1.7 km
+    zoom >= 14f -> ZoomBand(pieceM = 60, tileZoom = 13)     // ≈ 3.3 km
+    zoom >= 13f -> ZoomBand(pieceM = 240, tileZoom = 12)    // ≈ 6.6 km
+    zoom >= 11f -> ZoomBand(pieceM = 960, tileZoom = 10)    // ≈ 26 km
+    zoom >= 8f -> ZoomBand(pieceM = 3000, tileZoom = 7)     // ≈ 210 km
+    else -> ZoomBand(pieceM = 3000, tileZoom = max(0, floor(zoom).toInt() - 1))
 }
 
 /** Google Maps' closest zoom. */
@@ -74,7 +74,7 @@ data class RoadTile(val band: ZoomBand, val x: Int, val y: Int) {
         }
 }
 
-/** What the server sent for one tile, and when. */
+/** What the server sent for one tile, and when it was asked for. */
 class TileData(
     val pieces: List<RoadPiece>,
     val spots: List<EventSpot>,
@@ -129,8 +129,7 @@ fun standInFor(tile: RoadTile): TileData? {
     val data = nearestBand.value
     return TileData(
         pieces = data.flatMap { it.pieces }.filter { box.contains(it.lat, it.lon) },
-        // Pins only where this band shows them (they're the same at every band that loads them).
-        spots = if (tile.band.withEvents) data.flatMap { it.spots }.filter { box.contains(it.lat, it.lon) } else emptyList(),
+        spots = data.flatMap { it.spots }.filter { box.contains(it.lat, it.lon) },
     )
 }
 

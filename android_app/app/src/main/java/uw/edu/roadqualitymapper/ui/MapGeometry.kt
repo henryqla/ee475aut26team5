@@ -52,16 +52,6 @@ fun travelDirectionAt(path: List<LatLng>, i: Int): TravelDirection {
     }
 }
 
-/** Direction of a compass heading (degrees clockwise from north). */
-fun headingDirection(headingDeg: Double): TravelDirection {
-    val radians = Math.toRadians(headingDeg)
-    return TravelDirection(east = sin(radians), north = cos(radians))
-}
-
-/** Moves [point] [meters] along [direction] (backwards if [meters] is negative). */
-fun moveAlong(point: LatLng, direction: TravelDirection, meters: Double): LatLng =
-    offset(point, eastMeters = direction.east * meters, northMeters = direction.north * meters)
-
 /** Moves [point] [meters] to the right of [direction] (US traffic drives on the right). */
 fun shiftRight(point: LatLng, direction: TravelDirection, meters: Double): LatLng =
     // Rotating (east, north) a quarter turn clockwise gives (north, -east).

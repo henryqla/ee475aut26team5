@@ -30,8 +30,9 @@ object UploadWork {
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, RETRY_DELAY_S, TimeUnit.SECONDS)
             .build()
-        // One is enough: if one is already waiting, it uploads everything that's left anyway.
-        WorkManager.getInstance(context).enqueueUniqueWork(NAME, ExistingWorkPolicy.KEEP, request)
+        // REPLACE, not KEEP: one already waiting may be hours into its retry delay (the server was
+        // down). Cutting off a running upload is safe: uploads take turns and repeats are skipped.
+        WorkManager.getInstance(context).enqueueUniqueWork(NAME, ExistingWorkPolicy.REPLACE, request)
     }
 }
 

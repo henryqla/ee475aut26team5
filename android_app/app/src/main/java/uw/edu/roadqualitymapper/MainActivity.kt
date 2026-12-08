@@ -10,11 +10,14 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import uw.edu.roadqualitymapper.ble.DeviceConnection
 import uw.edu.roadqualitymapper.data.AppSettings
 import uw.edu.roadqualitymapper.data.SelectedVehicle
 import uw.edu.roadqualitymapper.data.ThemeChoice
 import uw.edu.roadqualitymapper.data.UploadWork
+import uw.edu.roadqualitymapper.data.local.RoadDatabase
 import uw.edu.roadqualitymapper.ui.AppScaffold
 import uw.edu.roadqualitymapper.ui.theme.RoadQualityMapperTheme
 
@@ -27,6 +30,11 @@ class MainActivity : ComponentActivity() {
         // Send anything left over from an earlier trip (no signal, or the app was closed): now if
         // there's internet, otherwise as soon as there is.
         UploadWork.schedule(applicationContext)
+        lifecycleScope.launch {
+            val dao = RoadDatabase.get(applicationContext).dao()
+            dao.deleteAllFixes()
+            dao.deleteAllMessages()
+        }
         enableEdgeToEdge()
         setContent {
             val theme by AppSettings.theme.collectAsState()
